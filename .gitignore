@@ -1,0 +1,32 @@
+# OS / editor
+.DS_Store
+.vscode/
+
+# Python
+__pycache__/
+*.py[cod]
+
+# Virtual environment
+myenv/
+
+# Temporary / scratch
+tmp/
+
+# Generated results and outputs
+png/
+vtk/
+results3d/
+driven_cavity_results/
+forcecheck/
+unified-vtk-tests/
+
+# Run output directories
+*-mesh_*/
+*-uniform*/
+*-nonuniform*/
+uniform-*/
+uniform-*.*/
+nonuniform-*/
+block3d-*/
+rkpm3d-*/
+mpl-block-chart/
