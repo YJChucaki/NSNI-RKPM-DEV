@@ -143,8 +143,16 @@ def plot_displacement_contours(
     rows = [("u_x", r"Displacement $u_x$"), ("u_y", r"Displacement $u_y$")]
     for row, (key, row_label) in enumerate(rows):
         values = [dataset[key] for dataset in datasets]
-        vmin = min(float(value.min()) for value in values)
-        vmax = max(float(value.max()) for value in values)
+        # Use the exact manufactured-solution range so that spurious
+        # outliers in the numerical fields do not stretch the color scale.
+        x = datasets[0]["nodes"][:, 0]
+        y = datasets[0]["nodes"][:, 1]
+        if key == "u_x":
+            exact_values = np.sin(np.pi*x/2.0)*np.cos(np.pi*y/2.0)
+        else:
+            exact_values = np.cos(np.pi*x/2.0)*np.sin(np.pi*y/2.0)
+        vmin = float(exact_values.min())
+        vmax = float(exact_values.max())
         levels = np.linspace(vmin, vmax, 41)
         for column, (prefix, label) in enumerate(METHODS):
             ax = axes[row, column]

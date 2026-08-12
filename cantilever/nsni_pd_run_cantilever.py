@@ -1,14 +1,15 @@
 """Classic 2-D plane-strain cantilever beam example for the three RKPM solvers.
 
-The beam occupies ``x in [0, L]``, ``y in [-c, c]`` and is clamped at ``x = 0``.
-The exact Timoshenko solution (end shear of resultant ``P``) is prescribed on
-the ghost layers surrounding all four edges (the framework enforces essential
-boundary conditions through ghost particles), and the body force is zero.
-``NIRKPM``, ``NSRKPM`` and ``NSRKPMDEV`` are solved on uniform meshes with
-refinement levels 0-3 and their L2/RMS displacement errors are reported.
+The beam occupies ``x in [0, L]``, ``y in [-c, c]``.  The exact Timoshenko
+solution (end shear of resultant ``P``) is prescribed as the displacement on
+all four edges and enforced with boundary Lagrange multipliers; no ghost
+layer is used and the body force is zero.  ``NIRKPM``, ``NSRKPM`` and
+``NSRKPMDEV`` are solved on uniform meshes with refinement levels 0-3 and
+their L2/RMS displacement errors are reported.
 
-Results are stored in ``<method>-cantilever-mesh_<level>-linear_ghost_True``
-folders, in the same format as the manufactured-solution runs.
+Results are stored in
+``<method>-cantilever-mesh_<level>-linear_ghost_False_nu<value>`` folders, in
+the same format as the manufactured-solution runs.
 """
 
 import os
@@ -34,31 +35,46 @@ num_refinement_list = [0, 1, 2, 3]
 solver_list = ['NIRKPM', 'NSRKPM', 'NSRKPMDEV']
 N_order = 1
 order = 'linear'
-with_ghost_layer = True
+with_ghost_layer = False
 influence_function = 'B-spline'
 max_possible_neighbors = 400
 
 
 def build_bc_polygons(num_fictitious_layers, h):
-    """Ghost-layer strips around the four edges plus the four corners."""
+    """Strips around the four edges plus the four corners.
+
+    With a ghost layer the strips cover the outer ghost region and the
+    physical boundary is their inner edge; without a ghost layer the strips
+    still get a finite thickness ``h/3`` so that the polygon test captures
+    the boundary nodes.
+    """
     gx = num_fictitious_layers*h
     gy = num_fictitious_layers*h
-    BC_xN = [(-gx, -c), (0.0, -c), (0.0, c), (-gx, c), (-gx, -c)]
-    BC_xP = [(L, -c), (L+gx, -c), (L+gx, c), (L, c), (L, -c)]
-    BC_yN = [(0.0, -c-gy), (L, -c-gy), (L, -c), (0.0, -c), (0.0, -c-gy)]
-    BC_yP = [(0.0, c), (L, c), (L, c+gy), (0.0, c+gy), (0.0, c)]
-    BC_xNyN = [(-gx, -c-gy), (0.0, -c-gy), (0.0, -c), (-gx, -c), (-gx, -c-gy)]
-    BC_xPyN = [(L, -c-gy), (L+gx, -c-gy), (L+gx, -c), (L, -c), (L, -c-gy)]
-    BC_xNyP = [(-gx, c), (0.0, c), (0.0, c+gy), (-gx, c+gy), (-gx, c)]
-    BC_xPyP = [(L, c), (L+gx, c), (L+gx, c+gy), (L, c+gy), (L, c)]
+    tol = h/3.0 if gx == 0.0 else 0.0
+    BC_xN = [(-gx-tol, -c-tol), (0.0+tol, -c-tol), (0.0+tol, c+tol),
+             (-gx-tol, c+tol), (-gx-tol, -c-tol)]
+    BC_xP = [(L-tol, -c-tol), (L+gx+tol, -c-tol), (L+gx+tol, c+tol),
+             (L-tol, c+tol), (L-tol, -c-tol)]
+    BC_yN = [(0.0-tol, -c-gy-tol), (L+tol, -c-gy-tol), (L+tol, -c+tol),
+             (0.0-tol, -c+tol), (0.0-tol, -c-gy-tol)]
+    BC_yP = [(0.0-tol, c-tol), (L+tol, c-tol), (L+tol, c+gy+tol),
+             (0.0-tol, c+gy+tol), (0.0-tol, c-tol)]
+    BC_xNyN = [(-gx-tol, -c-gy-tol), (0.0+tol, -c-gy-tol), (0.0+tol, -c+tol),
+               (-gx-tol, -c+tol), (-gx-tol, -c-gy-tol)]
+    BC_xPyN = [(L-tol, -c-gy-tol), (L+gx+tol, -c-gy-tol), (L+gx+tol, -c+tol),
+               (L-tol, -c+tol), (L-tol, -c-gy-tol)]
+    BC_xNyP = [(-gx-tol, c-tol), (0.0+tol, c-tol), (0.0+tol, c+gy+tol),
+               (-gx-tol, c+gy+tol), (-gx-tol, c-tol)]
+    BC_xPyP = [(L-tol, c-tol), (L+gx+tol, c-tol), (L+gx+tol, c+gy+tol),
+               (L-tol, c+gy+tol), (L-tol, c-tol)]
     polygons = np.array([BC_xN, BC_xP, BC_yN, BC_yP,
                          BC_xNyN, BC_xPyN, BC_xNyP, BC_xPyP])
     coordinates = np.tile(np.array([0, 1]), (8, 1))
     return polygons, coordinates
 
 
-def build_problem(solver_class, refinement, nu_value):
-    num_fictitious_layers = N_order+1
+def build_problem(solver_class, refinement, nu_value, grid_perturbation_scale):
+    num_fictitious_layers = (N_order+1) if with_ghost_layer else 0
     h = dx_base/2**refinement
     horizon = 2.01*h
     polygons, coordinates = build_bc_polygons(num_fictitious_layers, h)
@@ -71,7 +87,8 @@ def build_problem(solver_class, refinement, nu_value):
         Num_fictitious_layers_in_x_positive=num_fictitious_layers,
         Num_fictitious_layers_in_y_negative=num_fictitious_layers,
         Num_fictitious_layers_in_y_positive=num_fictitious_layers,
-        Grid_perturbation_scale=0.0, Young_modulus=E, Poisson_ratio=nu_value,
+        Grid_perturbation_scale=grid_perturbation_scale,
+        Young_modulus=E, Poisson_ratio=nu_value,
         Exact_problem_info=('cantilever', np.array([P])),
         Influence_function=influence_function,
         Max_possible_neighbors=max_possible_neighbors,
@@ -94,13 +111,19 @@ def main():
                         help='Methods to run (default: all).')
     parser.add_argument('--nu', type=float, default=nu,
                         help='Poisson ratio (default: %g).' % nu)
+    parser.add_argument('--mesh-type', choices=['uniform', 'nonuniform'],
+                        default='uniform',
+                        help='Mesh type (default: uniform; nonuniform '
+                             'perturbs interior nodes by 0.25 h).')
     arguments = parser.parse_args()
     levels = arguments.levels if arguments.levels is not None else num_refinement_list
     methods = arguments.methods if arguments.methods is not None else solver_list
     nu_value = arguments.nu
+    mesh_type = arguments.mesh_type
+    grid_perturbation_scale = 0.0 if mesh_type == 'uniform' else 0.25
 
     print('Classic 2-D plane-strain cantilever beam (L=%g, c=%g, P=%g, '
-          'E=%g, nu=%g)' % (L, c, P, E, nu_value))
+          'E=%g, nu=%g, mesh=%s)' % (L, c, P, E, nu_value, mesh_type))
     results = {}
     for refinement in levels:
         h = dx_base/2**refinement
@@ -111,13 +134,15 @@ def main():
             if name not in methods:
                 continue
             t0 = time.time()
-            problem = build_problem(solver_class, refinement, nu_value)
+            problem = build_problem(
+                solver_class, refinement, nu_value, grid_perturbation_scale)
             problem.setup_problem()
             problem.solve()
             l2 = problem.eval_L2_error_disp()
             rms = problem.eval_RMS_error_disp()
-            folder = '%s-cantilever-mesh_%d-%s_ghost_%s_nu%s' % (
-                name, refinement, order, with_ghost_layer, nu_value)
+            folder = '%s-cantilever-%s-mesh_%d-%s_ghost_%s_nu%s' % (
+                name, mesh_type, refinement, order,
+                with_ghost_layer, nu_value)
             if not os.path.exists(folder):
                 os.makedirs(folder)
             problem.save_data_to_file(folder)

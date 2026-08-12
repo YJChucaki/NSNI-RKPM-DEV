@@ -549,22 +549,37 @@ class RKPM3DBase:
         pressure = self.pressure[indices]
         stress = self.stress_voigt[indices]
         unique = [np.unique(np.round(nodes[:, axis], 12)) for axis in range(3)]
-        lookup = {tuple(np.round(point, 12)): index for index, point in enumerate(nodes)}
-        order = np.array([
-            lookup[(x, y, z)]
-            for z in unique[2] for y in unique[1] for x in unique[0]], dtype=int)
-        nodes = nodes[order]
-        displacement = displacement[order]
-        pressure = pressure[order]
-        stress = stress[order]
+        structured = np.prod([len(item) for item in unique]) == nodes.shape[0]
+        if structured:
+            lookup = {
+                tuple(np.round(point, 12)): index
+                for index, point in enumerate(nodes)}
+            order = np.array([
+                lookup[(x, y, z)]
+                for z in unique[2] for y in unique[1] for x in unique[0]],
+                dtype=int)
+            nodes = nodes[order]
+            displacement = displacement[order]
+            pressure = pressure[order]
+            stress = stress[order]
         magnitude = np.linalg.norm(displacement, axis=1)
-        lines = [
-            "# vtk DataFile Version 3.0",
-            "%s 3-D RKPM %s" % (self.method_name, self.problem),
-            "ASCII", "DATASET STRUCTURED_GRID",
-            "DIMENSIONS %d %d %d" % tuple(len(item) for item in unique),
-            "POINTS %d double" % nodes.shape[0],
-        ]
+        if structured:
+            lines = [
+                "# vtk DataFile Version 3.0",
+                "%s 3-D RKPM %s" % (self.method_name, self.problem),
+                "ASCII", "DATASET STRUCTURED_GRID",
+                "DIMENSIONS %d %d %d" % tuple(len(item) for item in unique),
+                "POINTS %d double" % nodes.shape[0],
+            ]
+        else:
+            lines = [
+                "# vtk DataFile Version 3.0",
+                "%s 3-D RKPM %s (nonuniform)" % (self.method_name, self.problem),
+                "ASCII", "DATASET UNSTRUCTURED_GRID",
+                "POINTS %d double" % nodes.shape[0],
+            ]
+            lines.append("CELLS 0 0")
+            lines.append("CELL_TYPES 0")
         lines.extend("%.15e %.15e %.15e" % tuple(point) for point in nodes)
         lines.extend(["POINT_DATA %d" % nodes.shape[0], "VECTORS displacement double"])
         lines.extend("%.15e %.15e %.15e" % tuple(value) for value in displacement)

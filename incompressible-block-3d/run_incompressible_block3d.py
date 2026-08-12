@@ -22,13 +22,16 @@ METHODS = {
 
 
 def solve_case(case):
-    method, level, output_root = case
-    solver = METHODS[method](refinement=level)
+    method, level, output_root, mesh_type = case
+    perturbation = 0.0 if mesh_type == "uniform" else 0.25
+    solver = METHODS[method](refinement=level,
+                             grid_perturbation_scale=perturbation)
     solver.setup_problem()
     solver.solve()
     folder = Path(output_root)/(
         f"{method}3D-incompressible-block-level_{level}"
-        f"-nu{solver.poisson_ratio:g}")
+        f"-nu{solver.poisson_ratio:g}"
+        + ("-nonuniform" if mesh_type == "nonuniform" else ""))
     solver.save_results(folder)
     vtk_path = folder/(folder.name+".vtk")
     solver.write_vtk(vtk_path)
@@ -64,7 +67,7 @@ def read_key_values(path):
 def load_existing_results(output_root, max_level):
     pattern = re.compile(
         r"^(NIRKPM|NSRKPM|NSRKPMDEV)3D-incompressible-block-"
-        r"level_(\d+)-nu(.+)$")
+        r"level_(\d+)-nu(.+?)(-nonuniform)?$")
     results = []
     for folder in output_root.iterdir():
         if not folder.is_dir():
@@ -169,6 +172,10 @@ def main():
     parser.add_argument("--workers", type=int, default=3)
     parser.add_argument("--output-root", type=Path,
                         default=Path("results3d")/"incompressible-block")
+    parser.add_argument("--mesh-type", choices=["uniform", "nonuniform"],
+                        default="uniform",
+                        help="Mesh type (default: uniform; nonuniform "
+                             "perturbs interior nodes by 0.25 h).")
     parser.add_argument("--summarize-only", action="store_true",
                         help="rebuild CSV/report from existing result folders")
     arguments = parser.parse_args()
@@ -179,7 +186,8 @@ def main():
         results = load_existing_results(arguments.output_root, arguments.max_level)
     else:
         cases = [
-            (method, level, str(arguments.output_root))
+            (method, level, str(arguments.output_root),
+             arguments.mesh_type)
             for level in range(arguments.max_level+1)
             for method in METHODS
         ]

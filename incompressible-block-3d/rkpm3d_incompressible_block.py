@@ -36,7 +36,8 @@ class IncompressibleBlock3DBase(RKPM3DBase):
             young_modulus: float = 240.56839,
             poisson_ratio: float = 0.4999,
             basis_order: int = 1,
-            stabilization_scale: float = 1.0):
+            stabilization_scale: float = 1.0,
+            grid_perturbation_scale: float = 0.0):
         if length <= 0 or pressure_load <= 0:
             raise ValueError("length and pressure_load must be positive")
         super().__init__(
@@ -54,6 +55,7 @@ class IncompressibleBlock3DBase(RKPM3DBase):
         self.problem = "incompressible-block"
         self.length = float(length)
         self.pressure_load = float(pressure_load)
+        self.grid_perturbation_scale = float(grid_perturbation_scale)
 
     def create_grid(self):
         cells = int(round(self.length/self.spacing))
@@ -62,6 +64,18 @@ class IncompressibleBlock3DBase(RKPM3DBase):
         coordinates = np.linspace(0.0, self.length, cells+1)
         grid = np.meshgrid(coordinates, coordinates, coordinates, indexing="ij")
         self.nodes = np.column_stack([component.ravel() for component in grid])
+        if self.grid_perturbation_scale > 0.0:
+            tolerance = 1.0e-10*self.spacing
+            interior = (
+                (self.nodes[:, 0] > tolerance)
+                & (self.nodes[:, 0] < self.length-tolerance)
+                & (self.nodes[:, 1] > tolerance)
+                & (self.nodes[:, 1] < self.length-tolerance)
+                & (self.nodes[:, 2] > tolerance)
+                & (self.nodes[:, 2] < self.length-tolerance))
+            rng = np.random.default_rng(0)
+            self.nodes[interior] += self.grid_perturbation_scale*self.spacing*(
+                rng.random((int(interior.sum()), 3))-0.5)
         self.num_nodes = self.nodes.shape[0]
         self.physical_flag = np.ones(self.num_nodes, dtype=bool)
         self.physical_indices = np.arange(self.num_nodes)
@@ -250,6 +264,9 @@ class IncompressibleBlock3DBase(RKPM3DBase):
             stream.write(f"poisson_ratio = {self.poisson_ratio:.16e}\n")
             stream.write(f"refinement = {self.refinement}\n")
             stream.write(f"spacing = {self.spacing:.16e}\n")
+            stream.write(
+                f"grid_perturbation_scale = "
+                f"{self.grid_perturbation_scale:.16e}\n")
 
 
 def block_cli_parser(method_name):
@@ -262,6 +279,9 @@ def block_cli_parser(method_name):
     parser.add_argument("--young-modulus", type=float, default=240.56839)
     parser.add_argument("--nu", type=float, default=0.4999)
     parser.add_argument("--stabilization-scale", type=float, default=1.0)
+    parser.add_argument("--perturbation", type=float, default=0.0,
+                        help="Interior-node perturbation in units of the "
+                             "spacing (default: 0).")
     parser.add_argument("--output-root", type=Path,
                         default=Path("results3d")/"incompressible-block")
     parser.add_argument("--no-vtk", action="store_true")
@@ -278,12 +298,14 @@ def run_block_cli(solver_class, method_name):
         refinement=arguments.level,
         young_modulus=arguments.young_modulus,
         poisson_ratio=arguments.nu,
-        stabilization_scale=arguments.stabilization_scale)
+        stabilization_scale=arguments.stabilization_scale,
+        grid_perturbation_scale=arguments.perturbation)
     solver.setup_problem()
     solver.solve()
     folder = arguments.output_root/(
         f"{method_name}3D-incompressible-block-level_{arguments.level}"
-        f"-nu{arguments.nu:g}")
+        f"-nu{arguments.nu:g}"
+        + ("-nonuniform" if arguments.perturbation > 0.0 else ""))
     solver.save_results(folder)
     if not arguments.no_vtk:
         solver.write_vtk(folder/(folder.name+".vtk"))
