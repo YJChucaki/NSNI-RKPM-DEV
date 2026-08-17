@@ -9,7 +9,9 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"common"))
 
 from hyperelastic import (  # noqa: E402
+    ElguedjNeoHookean,
     NeoHookean,
+    WangNeoHookean,
     b_green_3d,
     b_green_plane_strain,
     engineering_strain_basis,
@@ -113,6 +115,86 @@ class TestNeoHookean(unittest.TestCase):
         # Hyperelastic third derivatives have major permutation symmetry in
         # the work-conjugate engineering Voigt coordinates.
         np.testing.assert_allclose(H, np.swapaxes(H, 1, 2), rtol=2.0e-5, atol=2.0e-5)
+
+
+class TestElguedjNeoHookean(unittest.TestCase):
+    def setUp(self):
+        self.material = ElguedjNeoHookean(80.1938, 400942.0)
+
+    def test_reference_state_is_stress_free(self):
+        response = self.material.evaluate(np.eye(3))
+        self.assertAlmostEqual(response.energy, 0.0, places=12)
+        np.testing.assert_allclose(response.second_piola, 0.0, atol=1.0e-11)
+
+    def test_volumetric_energy_matches_benchmark_formula(self):
+        F = np.diag([1.07, 0.96, 1.0])
+        J = np.linalg.det(F)
+        response = self.material.evaluate(F)
+        expected = 0.5*400942.0*(0.5*(J*J-1.0)-np.log(J))
+        self.assertAlmostEqual(response.energy_vol, expected, places=10)
+
+    def test_stress_tangent_directional_derivative(self):
+        F = np.array([[1.04, 0.08, 0.0], [0.02, 0.97, 0.0], [0.0, 0.0, 1.0]])
+        response = self.material.evaluate(F)
+        direction = np.array([0.3, -0.2, 0.1, 0.15, -0.07, 0.11])
+        engineering = strain_to_voigt(0.5*(F.T @ F-np.eye(3)))
+        step = 1.0e-7
+        plus = self.material._evaluate_from_engineering_strain(
+            engineering+step*direction)
+        minus = self.material._evaluate_from_engineering_strain(
+            engineering-step*direction)
+        numerical = (
+            stress_to_voigt(plus.second_piola)
+            - stress_to_voigt(minus.second_piola))/(2.0*step)
+        analytical = response.tangent @ direction
+        error = np.linalg.norm(numerical-analytical)/np.linalg.norm(numerical)
+        self.assertLess(error, 2.0e-6)
+
+
+class TestWangNeoHookean(unittest.TestCase):
+    def setUp(self):
+        self.material = WangNeoHookean(80.194, 400889.806)
+        self.F = np.array([
+            [1.03, 0.08, -0.02],
+            [0.01, 0.97, 0.04],
+            [0.00, -0.03, 1.01],
+        ])
+
+    def test_total_response_matches_wang_formula(self):
+        response = self.material.evaluate(self.F)
+        Cinv = np.linalg.inv(self.F.T @ self.F)
+        J = np.linalg.det(self.F)
+        mu = self.material.shear_modulus
+        lam = self.material.lame_lambda
+        expected = lam*np.log(J)*Cinv+mu*(np.eye(3)-Cinv)
+        np.testing.assert_allclose(response.second_piola, expected, rtol=2e-13)
+
+    def test_stabilization_channel_is_decoupled_isochoric_pk2(self):
+        response = self.material.evaluate(self.F)
+        C = self.F.T @ self.F
+        Cinv = np.linalg.inv(C)
+        J = np.linalg.det(self.F)
+        expected = self.material.shear_modulus*J**(-2.0/3.0)*(
+            np.eye(3)-np.trace(C)*Cinv/3.0)
+        np.testing.assert_allclose(response.second_piola_iso, expected, atol=2e-11)
+        self.assertAlmostEqual(
+            np.sum(response.second_piola_iso*C), 0.0, places=9)
+
+    def test_isochoric_stabilization_tangent_is_consistent(self):
+        response = self.material.evaluate(self.F)
+        engineering = strain_to_voigt(0.5*(self.F.T @ self.F-np.eye(3)))
+        direction = np.array([0.2, -0.1, 0.05, 0.03, -0.02, 0.04])
+        step = 1.0e-7
+        plus = self.material._evaluate_from_engineering_strain(
+            engineering+step*direction)
+        minus = self.material._evaluate_from_engineering_strain(
+            engineering-step*direction)
+        numerical = (
+            stress_to_voigt(plus.second_piola_iso)
+            - stress_to_voigt(minus.second_piola_iso))/(2.0*step)
+        np.testing.assert_allclose(
+            numerical, response.tangent_iso @ direction,
+            rtol=2.0e-6, atol=2.0e-5)
 
 
 class TestGreenBMatrix(unittest.TestCase):

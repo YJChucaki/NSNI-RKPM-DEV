@@ -15,7 +15,12 @@ from .kinematics import (
     green_lagrange_strain_gradient,
 )
 from .assembly import AssemblyResult, TotalLagrangianRKPMAssembler
-from .neo_hookean import MaterialResponse, NeoHookean
+from .neo_hookean import (
+    ElguedjNeoHookean,
+    MaterialResponse,
+    NeoHookean,
+    WangNeoHookean,
+)
 from .newton import (
     LinearConstraints,
     LoadSteppedNewtonSolver,
@@ -36,6 +41,8 @@ from .voigt import (
 __all__ = [
     "MaterialResponse",
     "NeoHookean",
+    "WangNeoHookean",
+    "ElguedjNeoHookean",
     "AssemblyResult",
     "TotalLagrangianRKPMAssembler",
     "LinearConstraints",

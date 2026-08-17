@@ -229,3 +229,124 @@ class NeoHookean:
         stress = stress_to_voigt(response.second_piola)[active]
         tangent = response.tangent[np.ix_(active, active)]
         return response, stress, tangent
+
+
+class ElguedjNeoHookean(NeoHookean):
+    r"""Decoupled Neo-Hookean material used by the Cook membrane benchmark.
+
+    The isochoric energy is identical to :class:`NeoHookean`, while the
+    volumetric energy is
+
+    .. math::
+       U(J)=\frac{\kappa}{2}\left[\frac{1}{2}(J^2-1)-\ln J\right].
+
+    This model must remain distinct from the logarithmic-squared volumetric
+    energy in ``NeoHookean`` because the two produce different finite-strain
+    benchmark responses even when ``mu`` and ``kappa`` are identical.
+    """
+
+    def _evaluate_from_c_and_j(
+            self, right_cauchy_green: np.ndarray, jacobian: float) -> MaterialResponse:
+        response = super()._evaluate_from_c_and_j(
+            right_cauchy_green, jacobian)
+        c_tensor = np.asarray(right_cauchy_green, dtype=float)
+        c_inverse = np.linalg.inv(c_tensor)
+        kappa = self.bulk_modulus
+        j_squared = jacobian*jacobian
+
+        energy_vol = 0.5*kappa*(0.5*(j_squared-1.0)-np.log(jacobian))
+        stress_vol = 0.5*kappa*(j_squared-1.0)*c_inverse
+        tangent_vol = np.empty((6, 6))
+        for component in range(6):
+            increment = engineering_strain_basis(component)
+            tangent_vol[:, component] = stress_to_voigt(
+                self._vol_tangent_action_elguedj(
+                    c_inverse, j_squared, increment))
+
+        return MaterialResponse(
+            energy_iso=response.energy_iso,
+            energy_vol=float(energy_vol),
+            second_piola_iso=response.second_piola_iso,
+            second_piola_vol=stress_vol,
+            tangent_iso=response.tangent_iso,
+            tangent_vol=tangent_vol,
+            jacobian=response.jacobian,
+        )
+
+    def _vol_tangent_action_elguedj(
+            self,
+            c_inverse: np.ndarray,
+            j_squared: float,
+            increment: np.ndarray) -> np.ndarray:
+        contraction = float(np.sum(c_inverse*increment))
+        result = self.bulk_modulus*(
+            j_squared*contraction*c_inverse
+            -(j_squared-1.0)*(c_inverse @ increment @ c_inverse))
+        return 0.5*(result+result.T)
+
+
+class WangNeoHookean(NeoHookean):
+    r"""Compressible Neo-Hookean law used by Wang et al.'s 3-D punch test.
+
+    .. math::
+       \Psi=\frac{\lambda}{2}(\ln J)^2-\mu\ln J
+             +\frac{\mu}{2}(\operatorname{tr}C-3).
+
+    The total response follows Wang's energy exactly.  For NSRKPMDEV only,
+    ``second_piola_iso`` provides the same decoupled isochoric PK2 channel as
+    the project's two-dimensional hyperelastic formulation,
+
+    .. math::
+       S_{\mathrm{stab}}^{\mathrm{iso}}
+       =\mu J^{-2/3}\left(I-\frac{I_1}{3}C^{-1}\right).
+
+    This stabilization channel is an explicitly selected numerical split; it
+    is not an additive energy split of Wang's constitutive law and it is not
+    Wang et al.'s deviatoric-Cauchy stabilization.  The complementary channel
+    is defined algebraically so their sum remains the exact Wang response.
+    """
+
+    def __init__(self, shear_modulus: float, bulk_modulus: float):
+        super().__init__(shear_modulus, bulk_modulus)
+        self.lame_lambda = self.bulk_modulus-2.0*self.shear_modulus/3.0
+
+    def _evaluate_from_c_and_j(
+            self, right_cauchy_green: np.ndarray,
+            jacobian: float) -> MaterialResponse:
+        c_tensor = np.asarray(right_cauchy_green, dtype=float)
+        c_inverse = np.linalg.inv(c_tensor)
+        invariant = float(np.trace(c_tensor))
+        log_j = float(np.log(jacobian))
+        j_minus_two_thirds = jacobian**(-2.0/3.0)
+        identity = np.eye(3)
+        mu = self.shear_modulus
+        lam = self.lame_lambda
+
+        energy = 0.5*lam*log_j**2-mu*log_j+0.5*mu*(invariant-3.0)
+        stress_total = mu*identity+(lam*log_j-mu)*c_inverse
+        stress_stabilization_iso = mu*j_minus_two_thirds*(
+            identity-(invariant/3.0)*c_inverse)
+        tangent_total = np.empty((6, 6))
+        tangent_stabilization_iso = np.empty((6, 6))
+        for component in range(6):
+            increment = engineering_strain_basis(component)
+            contraction = float(np.sum(c_inverse*increment))
+            inverse_increment_inverse = c_inverse @ increment @ c_inverse
+            total_action = (
+                lam*contraction*c_inverse
+                - 2.0*(lam*log_j-mu)*inverse_increment_inverse)
+            stabilization_iso_action = self._iso_tangent_action(
+                c_inverse, invariant, j_minus_two_thirds, increment)
+            tangent_total[:, component] = stress_to_voigt(
+                0.5*(total_action+total_action.T))
+            tangent_stabilization_iso[:, component] = stress_to_voigt(
+                stabilization_iso_action)
+
+        return MaterialResponse(
+            energy_iso=float(energy),
+            energy_vol=0.0,
+            second_piola_iso=stress_stabilization_iso,
+            second_piola_vol=stress_total-stress_stabilization_iso,
+            tangent_iso=tangent_stabilization_iso,
+            tangent_vol=tangent_total-tangent_stabilization_iso,
+            jacobian=jacobian)

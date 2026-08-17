@@ -30,3 +30,7 @@ nonuniform-*/
 block3d-*/
 rkpm3d-*/
 mpl-block-chart/
+
+# Virtual environments
+venv/
+venv.incomplete/
