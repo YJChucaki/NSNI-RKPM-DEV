@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"common"))
 from hyperelastic import (  # noqa: E402
     ElguedjNeoHookean,
     NeoHookean,
-    WangNeoHookean,
+    PunchNeoHookean,
     b_green_3d,
     b_green_plane_strain,
     engineering_strain_basis,
@@ -151,16 +151,16 @@ class TestElguedjNeoHookean(unittest.TestCase):
         self.assertLess(error, 2.0e-6)
 
 
-class TestWangNeoHookean(unittest.TestCase):
+class TestPunchNeoHookean(unittest.TestCase):
     def setUp(self):
-        self.material = WangNeoHookean(80.194, 400889.806)
+        self.material = PunchNeoHookean(80.194, 400889.806)
         self.F = np.array([
             [1.03, 0.08, -0.02],
             [0.01, 0.97, 0.04],
             [0.00, -0.03, 1.01],
         ])
 
-    def test_total_response_matches_wang_formula(self):
+    def test_total_response_matches_punch_formula(self):
         response = self.material.evaluate(self.F)
         Cinv = np.linalg.inv(self.F.T @ self.F)
         J = np.linalg.det(self.F)
@@ -195,6 +195,47 @@ class TestWangNeoHookean(unittest.TestCase):
         np.testing.assert_allclose(
             numerical, response.tangent_iso @ direction,
             rtol=2.0e-6, atol=2.0e-5)
+
+    def test_analytic_third_derivative_matches_finite_difference(self):
+        for channel in ("total", "isochoric", "volumetric"):
+            for deformation in (
+                    self.F,
+                    np.array([[1.0, 0.35, 0.0], [0.0, 0.9, 0.1],
+                              [0.05, 0.0, 1.0]]),
+                    np.diag([1.25, 0.85, 0.95])):
+                analytic = self.material.tangent_derivative(
+                    deformation, channel=channel, relative_step=1.0e-7)
+                finite = self.material.tangent_derivative_finite_difference(
+                    deformation, channel=channel, relative_step=1.0e-7)
+                error = np.linalg.norm(
+                    analytic-finite)/np.linalg.norm(finite)
+                self.assertLess(error, 5.0e-6)
+
+    def test_analytic_third_derivative_is_fully_symmetric(self):
+        # The punch energy is hyperelastic, so the third derivative of the
+        # strain energy (equivalently dD/dE in engineering Voigt form) must
+        # be fully symmetric in its three indices.
+        analytic = self.material.tangent_derivative(self.F, channel="total")
+        self.assertLess(
+            np.linalg.norm(analytic-analytic.transpose(1, 0, 2))
+            / np.linalg.norm(analytic), 1.0e-12)
+        self.assertLess(
+            np.linalg.norm(analytic-analytic.transpose(0, 2, 1))
+            / np.linalg.norm(analytic), 1.0e-12)
+        iso = self.material.tangent_derivative(self.F, channel="isochoric")
+        self.assertLess(
+            np.linalg.norm(iso-iso.transpose(1, 0, 2))
+            / np.linalg.norm(iso), 1.0e-12)
+
+    def test_analytic_third_derivative_active_slice(self):
+        active = np.array([0, 1, 3], dtype=int)
+        analytic = self.material.tangent_derivative(
+            self.F, channel="isochoric", active=active)
+        finite = self.material.tangent_derivative_finite_difference(
+            self.F, channel="isochoric", active=active)
+        self.assertEqual(analytic.shape, (3, 3, 3))
+        self.assertLess(
+            np.linalg.norm(analytic-finite)/np.linalg.norm(finite), 5.0e-6)
 
 
 class TestGreenBMatrix(unittest.TestCase):
