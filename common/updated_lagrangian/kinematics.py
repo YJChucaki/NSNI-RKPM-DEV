@@ -1,4 +1,22 @@
-"""Spatial kinematics used by the updated-Lagrangian weak form."""
+"""Spatial kinematics used by the updated-Lagrangian weak form.
+
+In the updated-Lagrangian formulation all quantities are pushed forward to
+the current configuration.  With ``F`` the deformation gradient, the spatial
+(``current``) gradient of shape function ``N_I`` is
+
+.. math::
+
+   g_I = \\nabla N_I \\, F^{-1},
+
+and its material gradient (reference derivative of the spatial gradient) is
+
+.. math::
+
+   g_{I,a} = F^{-T}\\left(\\nabla(\\nabla N_I)_a - F_{,a}^T\\, g_I\\right),
+
+obtained by differentiating ``g_I = F^{-T} G_I``.  These enter the spatial
+test function ``A`` and its derivative ``A_,a`` of the stabilized weak form.
+"""
 
 from __future__ import annotations
 
@@ -6,6 +24,13 @@ import numpy as np
 
 
 def embed_plane_strain(tensor_2d: np.ndarray, identity_out_of_plane: bool) -> np.ndarray:
+    """Embed a 2x2 tensor into a 3x3 tensor for plane strain.
+
+    ``identity_out_of_plane=True`` sets ``F33 = 1`` (plane strain keeps the
+    out-of-plane direction undeformed); otherwise the third diagonal entry is
+    left at zero (used for derivative tensors, where the out-of-plane
+    component is genuinely zero).
+    """
     value = np.asarray(tensor_2d, dtype=float)
     if value.shape != (2, 2):
         raise ValueError("plane-strain tensor must be 2-by-2")
@@ -17,6 +42,11 @@ def embed_plane_strain(tensor_2d: np.ndarray, identity_out_of_plane: bool) -> np
 
 
 def deviatoric(tensor: np.ndarray) -> np.ndarray:
+    """Deviatoric projection ``dev(T) = T - tr(T)/3 * I``.
+
+    Used to build the deviatoric test-function channel ``A_dev`` of the
+    NSRKPMDEV stabilization (pure volumetric modes are left unstabilized).
+    """
     value = np.asarray(tensor, dtype=float)
     if value.ndim < 2 or value.shape[-2:] != (3, 3):
         raise ValueError(
@@ -28,7 +58,12 @@ def deviatoric(tensor: np.ndarray) -> np.ndarray:
 def deformation_kinematics(
         coefficients: np.ndarray, gradients: np.ndarray,
         hessians: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Return 3-D ``F`` and material derivatives for 2-D/3-D fields."""
+    """Return 3-D ``F`` and material derivatives for 2-D/3-D fields.
+
+    ``F = I + sum_I d_I (x) Grad(N_I)`` and
+    ``F_,a = sum_I d_I (x) (N_I),Aa`` (axes ``[a, i, A]``); plane strain is
+    embedded with ``F33 = 1``.
+    """
     values = np.asarray(coefficients, dtype=float)
     gradient = np.asarray(gradients, dtype=float)
     hessian = np.asarray(hessians, dtype=float)
@@ -54,7 +89,13 @@ def deformation_kinematics(
 def spatial_shape_kinematics(
         deformation: np.ndarray, deformation_derivatives: np.ndarray,
         gradients: np.ndarray, hessians: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Return current gradients ``g_I`` and material gradients ``g_I,a``."""
+    """Return current gradients ``g_I`` and material gradients ``g_I,a``.
+
+    Implements the formulas of the module docstring:
+
+    ``g_I = G_I F^-1`` and
+    ``g_I,a = F^-T (G_I,a - F,a^T g_I)``.
+    """
     gradient = np.asarray(gradients, dtype=float)
     hessian = np.asarray(hessians, dtype=float)
     if gradient.ndim != 2 or gradient.shape[1] not in (2, 3):

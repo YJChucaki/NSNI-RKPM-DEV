@@ -1,6 +1,6 @@
 # NSNI-RKPM-DEV 程序架构与维护边界
 
-> 更新日期：2026-08-17。本文说明当前代码组织、TL/UL 隔离关系、计算数据流、并行方式、输出链路和维护约束。
+> 更新日期：2026-08-20。本文说明当前代码组织、TL/UL 隔离关系、计算数据流、并行方式、输出链路和维护约束。
 
 ## 1. 总体架构
 
@@ -22,9 +22,10 @@ NSNI-RKPM-DEV/
 ├── cantilever_hyperelastic/          # TL 超弹性悬臂梁
 ├── cook_membrane_hyperelastic/       # TL Cook membrane
 ├── cook_membrane_updated_lagrangian/ # UL Cook membrane
-├── wang_punch_hyperelastic/          # 原 TL 三维 punch
-├── wang_punch_updated_lagrangian_half/ # UL 三维 punch 1/2 模型
-├── tests/                            # 超弹性、UL、Cook、Wang 等核心测试
+├── punch_hyperelastic/          # 原 TL 三维 punch
+├── punch_updated_lagrangian_half/ # UL 三维 punch 1/2 模型
+├── twist_updated_lagrangian/     # UL 方柱 360° 扭转及逐步 VTK/PVD 导出
+├── tests/                            # 超弹性、UL、Cook、punch 等核心测试
 └── docs/                             # 进度、架构和功能维护文档
 ```
 
@@ -36,7 +37,7 @@ TL 公共核心位于 `common/hyperelastic/`，应用包括：
 
 - `cantilever_hyperelastic/`；
 - `cook_membrane_hyperelastic/`；
-- `wang_punch_hyperelastic/`。
+- `punch_hyperelastic/`。
 
 其典型未知量和弱式在参考构形中表达，使用 Green-Lagrange 应变、PK2 应力、材料刚度和几何刚度。
 
@@ -45,7 +46,8 @@ TL 公共核心位于 `common/hyperelastic/`，应用包括：
 UL 公共核心位于 `common/updated_lagrangian/`，应用包括：
 
 - `cook_membrane_updated_lagrangian/`；
-- `wang_punch_updated_lagrangian_half/`。
+- `punch_updated_lagrangian_half/`；
+- `twist_updated_lagrangian/`。
 
 UL 在每次 Newton 迭代更新当前构形空间梯度，内部残量以 Cauchy 应力和当前体积表达。
 
@@ -53,7 +55,7 @@ UL 在每次 Newton 迭代更新当前构形空间梯度，内部残量以 Cauch
 
 - `common/hyperelastic/` 和 `common/updated_lagrangian/` 不互相导入。
 - UL 应用不导入 TL 组装器，TL 应用也不借用 UL 求解状态。
-- 两套 Cook 和两套 Wang 使用不同目录和输出根目录。
+- 两套 Cook 和两套 punch 使用不同目录和输出根目录。
 - 公共 RKPM 几何数据可以被两套公式适配，但材料、残量、切线和 Newton 类型不得混用。
 - 修改一条链路时，不得以复制覆盖另一条链路作为临时方案。
 
@@ -126,7 +128,7 @@ UL 三维 punch 复用 `RKPM3DBase` 提供的参考节点、积分点、支持�
           ▼
 UpdatedLagrangianRKPMAssembler
           │       ├── UpdatedLagrangianNeoHookean
-          │       └── UpdatedLagrangianWangNeoHookean
+          │       └── UpdatedLagrangianPunchNeoHookean
           ▼
 UpdatedLagrangianNewtonSolver
           │
@@ -164,11 +166,11 @@ UpdatedLagrangianNewtonSolver
 
 UL Cook 输出默认进入 `cook_membrane_updated_lagrangian/results_updated_lagrangian/`，不会写入 TL Cook 的 `results/`。
 
-## 7. UL Wang 三维 punch 应用层
+## 7. UL 三维 punch 应用层
 
 ### 7.1 几何和离散
 
-`WangPunchHalfUpdatedGeometry` 派生自 `RKPM3DBase`，重写半结构网格、中心积分胞和问题边界。full level `L` 对应半模型网格：
+`PunchHalfUpdatedGeometry` 派生自 `RKPM3DBase`，重写半结构网格、中心积分胞和问题边界。full level `L` 对应半模型网格：
 
 ```text
 (L/2+1) × (L+1) × (L/2+1)
@@ -178,7 +180,7 @@ UL Cook 输出默认进入 `cook_membrane_updated_lagrangian/results_updated_lag
 
 ### 7.2 进程级并行
 
-`run_wang_punch_half_ul.py` 使用 `ProcessPoolExecutor`：
+`run_punch_half_ul.py` 使用 `ProcessPoolExecutor`：
 
 ```text
 调度器
@@ -213,7 +215,34 @@ UL Cook 输出默认进入 `cook_membrane_updated_lagrangian/results_updated_lag
 
 PNG 使用 `nodes + displacement` 作为绘图表面；VTK 使用参考节点作为 `POINTS`，并保存位移矢量，以便 ParaView 正确执行 `Warp By Vector`。
 
-## 8. VTK 架构
+## 8. UL 方柱扭转与时间序列
+
+`run_twist_ul.py` 使用罚矩阵约束底面和旋转顶面的 RKPM 重构位移。顶面目标值随
+`theta=lambda*2*pi` 更新；自适应求解器只把已满足 Newton 容限的状态加入
+`load_states`。完成求解后，每个状态经过如下数据流：
+
+```text
+收敛位移系数 + load factor
+          │
+          ├── RKPM 节点位移重构
+          ├── 积分点 Cauchy 应力与 p=-tr(sigma)/3
+          └── 规则网格插值得到节点压力/应力
+                         │
+                         ▼
+              load_step_fields.npz
+                         │
+                         ▼
+             export_twist_vtk_series.py
+                 ├── twist_XXXX.vtk
+                 ├── load_step_manifest.csv
+                 └── twist_series.pvd
+```
+
+NPZ 包含零荷载帧和所有已接受步的真实节点场，是后续重复导出的权威数据源。
+PVD 使用扭转角（度）作为时间值。导出器不导入求解器，也不重新计算 Newton。
+旧 `results_360deg` 没有该 NPZ，只有最终场和标量历史，不能逆推出中间平衡解。
+
+## 9. VTK 架构
 
 公共接口位于 `common/write_rkpm_vtk.py`：
 
@@ -221,9 +250,9 @@ PNG 使用 `nodes + displacement` 作为绘图表面；VTK 使用参考节点作
 - `write_point_data_vtk_3d()`：三维 Cartesian `STRUCTURED_GRID`；
 - `validate_vtk()`：验证网格和必要字段标记。
 
-三维 punch 不复制 VTK 写出代码，而是把参考节点、节点位移、节点压力和节点六分量 Cauchy 应力传入公共三维接口。公共接口按 VTK 的 x-fastest 顺序重排坐标和所有点字段，避免数组字段与网格错位。
+三维 punch 和 twist 时间序列都不复制底层 VTK 写出代码，而是把参考节点、节点位移、节点压力和节点六分量 Cauchy 应力传入公共三维接口。公共接口按 VTK 的 x-fastest 顺序重排坐标和所有点字段，避免数组字段与网格错位。twist 的独立导出模块只负责归档校验、连续命名、manifest 和 PVD 集合。
 
-## 9. 结果目录和可追溯性
+## 10. 结果目录和可追溯性
 
 每个非线性算例目录至少应保存：
 
@@ -237,36 +266,41 @@ summary.json
 PNG/PDF/VTK 后处理文件
 ```
 
+twist 还应保存 `load_step_fields.npz`。存在该归档时，`vtk_load_steps/` 可删除后重新导出；归档本身不能用最终 TXT 或 `torque_twist_history.csv` 替代。
+
 三维 punch 目录名编码方法、level、网格、压力和边界方式。汇总程序只读取 `summary.json`，因此不应手工复制 summary 到参数不一致的目录。
 
-## 10. 测试架构
+## 11. 测试架构
 
 `tests/` 中与本次工作直接相关的测试包括：
 
 - `test_updated_lagrangian.py`：二维材料、空间残量、稳定化和方向切线；
 - `test_updated_lagrangian_3d.py`：三维材料、偏量投影和三维组装切线；
 - `test_cook_membrane_updated_lagrangian.py`：Cook 几何、载荷和边界；
-- `test_wang_punch_half_ul.py`：半模型体积、RKPM 再现、载荷合力、边界、并行分组、压力/张量投影和 common VTK 写出。
+- `test_punch_half_ul.py`：半模型体积、RKPM 再现、载荷合力、边界、并行分组、压力/张量投影和 common VTK 写出。
+- `test_twist_updated_lagrangian.py`：方柱几何、360° 顶面位移、非齐次直接边界求解器路径，以及逐步场 NPZ/VTK/PVD 的往返校验。正式 twist 算例本身使用罚约束。
 
-旧二维和三维小变形测试分别保留在各算例目录。当前总基线为 101 项测试。
+旧二维和三维小变形测试分别保留在各算例目录。2026-08-20 实测总基线为 108 项测试，全部通过。
 
-## 11. 维护时的影响范围
+## 12. 维护时的影响范围
 
 | 修改位置 | 必须复核的范围 |
 | --- | --- |
-| `common/updated_lagrangian/material.py` | 二维/三维材料测试、Cook、Wang |
+| `common/updated_lagrangian/material.py` | 二维/三维材料测试、Cook、punch |
 | `common/updated_lagrangian/assembly.py` | 方向切线、Newton 收敛、最小 `J` |
 | `common/updated_lagrangian/newton.py` | 所有 UL 算例的残差历史和载荷续算 |
-| `rkpm3d_common.py` | 三维小变形测试和 Wang 半模型 |
-| `write_rkpm_vtk.py` | 旧三维块 VTK 和 Wang VTK |
-| Cook/Wang 应用脚本 | 对应算例、汇总脚本和结果 schema |
+| `rkpm3d_common.py` | 三维小变形测试和 punch 半模型 |
+| `write_rkpm_vtk.py` | 旧三维块、punch 和 twist 时间序列 VTK |
+| `export_twist_vtk_series.py` | twist NPZ schema、manifest、PVD 和所有逐步 VTK |
+| Cook/punch/twist 应用脚本 | 对应算例、汇总脚本和结果 schema |
 
 维护提交前应检查：公式边界未串线、测试通过、结果目录未覆盖、压力符号一致、VTK 字段可读、文档命令可运行。
 
-## 12. 当前技术边界
+## 13. 当前技术边界
 
 - 尚未正式打包，应用脚本仍使用 `sys.path` 接入公共模块。
 - 依赖没有通过 `pyproject.toml` 或 lock 文件声明。
 - 高阶稳定化和密集支持域在细网格下计算/内存成本较高。
 - 多进程能并行方法或网格组，但单个大算例仍主要是单进程稀疏组装与直接求解。
 - 结果目录较大，Git 跟踪策略尚未统一；删除前必须区分临时缓存和验证基准。
+- 旧 `twist_updated_lagrangian/results_360deg/` 未持久化逐步场，精确动画需要重新完成正式求解。

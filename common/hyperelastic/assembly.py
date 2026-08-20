@@ -1,4 +1,46 @@
-"""Total-Lagrangian RKPM residual and consistent tangent assembly."""
+"""Total-Lagrangian RKPM residual and consistent tangent assembly.
+
+Weak form
+---------
+The discrete equilibrium (virtual work) statement per integration cell ``K``
+with volume ``omega_K`` reads
+
+.. math::
+
+   R = f_{\\mathrm{int}} - f_{\\mathrm{ext}}, \\qquad
+   f_{\\mathrm{int}} = \\sum_K \\omega_K\\, B_K^T S_K,
+
+where ``S_K`` is the PK2 stress and ``B_K`` the Green--Lagrange
+strain--displacement matrix.  The consistent tangent is
+
+.. math::
+
+   K = \\sum_K \\omega_K\\left( B_K^T D_K B_K + K_K^{\\mathrm{geo}} \\right),
+   \\qquad
+   K^{\\mathrm{geo}} = \\sum_I \\nabla N_I \\cdot S \\cdot \\nabla N_J \\; \\delta_{ij},
+
+with ``D_K = dS/dE`` the material tangent and ``K^geo`` the geometric
+(initial-stress) stiffness assembled from the reference gradients.
+
+Stabilization
+-------------
+Direct nodal integration under-integrates the weak form; a Taylor
+stabilization about each particle restores consistency.  Retaining both the
+normalized first moment ``m_a`` and second moment ``M_ab`` of the cell
+(clipped boundary cells have non-zero first moments) the stabilized internal
+force is
+
+.. math::
+
+   f^{\\mathrm{stab}} = \\sum_K \\gamma\\, \\omega_K\\Big[
+     m_a\\, B_{,a}^T S^{\\mathrm{stab}}
+   + m_a\\, B^T S^{\\mathrm{stab}}_{,a}
+   + M_{ab}\\, B_{,a}^T S^{\\mathrm{stab}}_{,b}\\Big],
+
+where the superscript ``stab`` selects the full material channel
+(``full`` mode) or only its isochoric part (``isochoric`` mode) and
+``gamma`` is ``stabilization_scale``.
+"""
 
 from __future__ import annotations
 
@@ -20,7 +62,12 @@ from .voigt import PLANE_STRAIN_ACTIVE, strain_to_voigt, stress_from_voigt, stre
 
 @dataclass(frozen=True)
 class AssemblyResult:
-    """Global equilibrium state at one displacement iterate."""
+    """Global equilibrium state at one displacement iterate.
+
+    ``residual = internal_force - external_force``; ``tangent`` is the
+    consistent (stabilized) stiffness matrix or ``None`` when only the
+    residual was requested.
+    """
 
     residual: np.ndarray
     internal_force: np.ndarray
@@ -145,6 +192,18 @@ class TotalLagrangianRKPMAssembler:
             displacement_coefficients: np.ndarray,
             external_force: np.ndarray | None = None,
             need_tangent: bool = True) -> AssemblyResult:
+        """Assemble the stabilized residual and tangent at one iterate.
+
+        Per integration cell the code evaluates, in order:
+
+        1. ``F`` and ``F_,a`` from the RKPM coefficients and derivatives;
+        2. the material response ``S``, ``D = dS/dE`` at ``F``;
+        3. the strain--displacement matrices ``B``, ``B_,a``;
+        4. the standard term ``omega B^T S`` and, if enabled, the Taylor
+           stabilization terms with the cell moments ``m``, ``M``;
+        5. the tangent ``omega (B^T D B + K_geo)`` plus the consistent
+           stabilization tangent (including the third-order term ``H``).
+        """
         coefficients = np.asarray(displacement_coefficients, dtype=float)
         if coefficients.shape != (self.num_nodes, self.dimension):
             raise ValueError(
@@ -176,6 +235,8 @@ class TotalLagrangianRKPMAssembler:
             Fsmall = deformation_gradient(local_coefficients, gradient)
             Fgrad_small = deformation_gradient_gradient(local_coefficients, hessian)
             if self.dimension == 2:
+                # Embed the 2x2 plane-strain F into a 3x3 tensor so the same
+                # 3-D material evaluation is reused for both dimensions.
                 Fmaterial = np.eye(3)
                 Fmaterial[:2, :2] = Fsmall
                 response = self.material.evaluate(Fmaterial)
@@ -206,13 +267,17 @@ class TotalLagrangianRKPMAssembler:
 
             minimum_jacobian = min(minimum_jacobian, response.jacobian)
             strain_energy += volume*response.energy
+            # The stabilization channel: full material response (NSRKPM) or
+            # isochoric-only response (NSRKPMDEV); "none" disables the terms.
             if self.stabilization_mode == "full":
                 stabilization_stress = stress
                 stabilization_tangent = tangent
             else:
                 stabilization_stress = stress_iso
                 stabilization_tangent = tangent_iso
+            # S_,a = dS/dE : E_,a  (stress gradient used by the Taylor terms)
             stabilization_stress_grad = egrad @ stabilization_tangent.T
+            # Standard direct-nodal-integration internal force  f = omega B^T S
             local_force = volume*(B.T @ stress)
 
             use_stabilization = (
@@ -221,11 +286,13 @@ class TotalLagrangianRKPMAssembler:
             if use_stabilization:
                 gamma = self.stabilization_scale
                 for a in range(self.dimension):
+                    # m_a * omega * (B_,a^T S_stab + B^T S_stab_,a)
                     local_force += gamma*volume*first[a]*(
                         Bgrad[a].T @ stabilization_stress)
                     local_force += gamma*volume*first[a]*(
                         B.T @ stabilization_stress_grad[a])
                     for b in range(self.dimension):
+                        # M_ab * omega * B_,a^T S_stab_,b
                         local_force += gamma*volume*second[a, b]*(
                             Bgrad[a].T @ stabilization_stress_grad[b])
 
@@ -234,11 +301,15 @@ class TotalLagrangianRKPMAssembler:
 
             if not need_tangent:
                 continue
+            # Material stiffness  omega B^T D B
             local_tangent = volume*(B.T @ tangent @ B)
+            # Geometric (initial-stress) stiffness  omega G^T S G (x) I
             local_tangent += volume*self._geometric_matrix(
                 gradient, self._in_plane_tensor(response.second_piola))
 
             if use_stabilization:
+                # Third-order material derivative dD/dE (central difference)
+                # needed by the stress-gradient part of the stabilized tangent.
                 H = self.material.tangent_derivative(
                     Fmaterial,
                     channel=("total" if self.stabilization_mode == "full"
@@ -269,12 +340,20 @@ class TotalLagrangianRKPMAssembler:
         )
 
     def _build_b_plane_strain(self, F, gradients):
+        """Stack per-support-function plane-strain B blocks into one matrix."""
         return np.hstack([b_green_plane_strain(F, item) for item in gradients])
 
     def _build_b_3d(self, F, gradients):
+        """Stack per-support-function 3-D B blocks into one matrix."""
         return np.hstack([b_green_3d(F, item) for item in gradients])
 
     def _build_bgrad_plane_strain(self, F, Fgrad, gradients, hessians):
+        """Build ``B_,a`` from ``B(F_,a) + B(F, N_,Aa)``.
+
+        Differentiating ``delta E = B delta d`` with respect to the material
+        coordinate ``X_a``: ``B_,a`` enters through ``F_,a`` and through the
+        shape-function Hessian ``N_,Aa``.
+        """
         result = []
         for a in range(2):
             result.append(np.hstack([
@@ -284,6 +363,7 @@ class TotalLagrangianRKPMAssembler:
         return np.asarray(result)
 
     def _build_bgrad_3d(self, F, Fgrad, gradients, hessians):
+        """Build ``B_,a`` (3-D analogue of ``_build_bgrad_plane_strain``)."""
         result = []
         for a in range(3):
             result.append(np.hstack([
@@ -293,20 +373,33 @@ class TotalLagrangianRKPMAssembler:
         return np.asarray(result)
 
     def _local_dofs(self, support):
+        """Global DOF indices of a support, interleaved per component.
+
+        DOF ``(node, component)`` maps to ``dimension*node + component``.
+        """
         dofs = np.empty(self.dimension*support.size, dtype=int)
         for component in range(self.dimension):
             dofs[component::self.dimension] = self.dimension*support+component
         return dofs
 
     def _in_plane_tensor(self, tensor):
+        """Restrict a 3x3 tensor to the active in-plane block."""
         return tensor[:self.dimension, :self.dimension]
 
     def _active_stress_tensor(self, vector):
+        """Rebuild the stress tensor from the active Voigt vector."""
         if self.dimension == 2:
             return np.array([[vector[0], vector[2]], [vector[2], vector[1]]])
         return stress_from_voigt(vector)
 
     def _geometric_matrix(self, left_gradients, stress_tensor, right_gradients=None):
+        """Geometric stiffness ``K_geo = G^T S G (x) I``.
+
+        The scalar block ``G^T S G`` (reference gradients contracted with the
+        stress tensor) is replicated over the displacement components via the
+        Kronecker product with the identity, i.e. for one pair of shape
+        functions ``(I, J)``: ``K_geo[I i, J j] = G_I^T S G_J delta_ij``.
+        """
         if right_gradients is None:
             right_gradients = left_gradients
         scalars = left_gradients @ stress_tensor @ right_gradients.T
@@ -314,6 +407,12 @@ class TotalLagrangianRKPMAssembler:
 
     @staticmethod
     def _higher_material_matrix(left_B, H, right_B, egrad):
+        """Third-order material contribution ``B^T (H : E_,a) B``.
+
+        ``H[alpha, beta, gamma] = dD_alphabeta/dE_gamma`` and
+        ``Q[alpha, q] = H[alpha,beta,gamma] egrad[beta] B[gamma,q]``;
+        the result is ``left_B^T Q``.
+        """
         # Q[alpha,q] = H[alpha,beta,gamma] egrad[beta] B[gamma,q]
         directional_stress = np.einsum("abg,b,gq->aq", H, egrad, right_B)
         return left_B.T @ directional_stress
@@ -321,6 +420,20 @@ class TotalLagrangianRKPMAssembler:
     def _stabilization_tangent(
             self, volume, first, second, gradient, hessian,
             B, Bgrad, stress_iso, tangent_iso, egrad, siso_grad, H):
+        """Consistent linearization of the Taylor stabilization force.
+
+        Linearizing ``f_stab`` (see module docstring) with respect to the
+        displacement increment ``delta d`` yields, per cell:
+
+        * ``m_a`` terms: variation of ``B_,a`` (geometric part with the
+          Hessian), of ``S_stab`` (``D_stab B delta d``) and of
+          ``S_stab_,a = D_stab E_,a`` (which involves ``delta E_,a``, hence
+          the third-order tensor ``H``);
+        * ``M_ab`` terms: the same three channels with ``B_,a`` on both
+          sides.
+
+        The returned matrix is symmetric for a hyperelastic material.
+        """
         gamma = self.stabilization_scale
         result = np.zeros((B.shape[1], B.shape[1]))
         stress_iso_tensor = self._active_stress_tensor(stress_iso)

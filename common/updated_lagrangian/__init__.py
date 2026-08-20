@@ -8,7 +8,7 @@ from .assembly import SpatialAssemblyResult, UpdatedLagrangianRKPMAssembler
 from .material import (
     SpatialMaterialResponse,
     UpdatedLagrangianNeoHookean,
-    UpdatedLagrangianWangNeoHookean,
+    UpdatedLagrangianPunchNeoHookean,
 )
 from .newton import (
     ULNewtonIteration,
@@ -22,7 +22,7 @@ __all__ = [
     "SpatialAssemblyResult",
     "SpatialMaterialResponse",
     "UpdatedLagrangianNeoHookean",
-    "UpdatedLagrangianWangNeoHookean",
+    "UpdatedLagrangianPunchNeoHookean",
     "UpdatedLagrangianRKPMAssembler",
     "UpdatedLagrangianNewtonSolver",
     "ULNewtonIteration",

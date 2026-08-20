@@ -1,4 +1,10 @@
-"""Work-conjugate three-dimensional Voigt helpers for the UL formulation."""
+"""Work-conjugate three-dimensional Voigt helpers for the UL formulation.
+
+The same convention as :mod:`hyperelastic.voigt`: engineering shear strain
+carries the factor two (``2*E12``) so that the vector pair is work-conjugate,
+``sigma_hat^T * e_hat = sigma : e``, and no extra factor is needed in the
+tangent ``dsigma/de``.
+"""
 
 from __future__ import annotations
 
@@ -31,6 +37,7 @@ def stress_to_voigt(tensor: np.ndarray) -> np.ndarray:
 
 
 def stress_from_voigt(vector: np.ndarray) -> np.ndarray:
+    """Rebuild a symmetric stress tensor from ``[11,22,33,12,23,13]``."""
     value = np.asarray(vector, dtype=float)
     if value.shape != (6,):
         raise ValueError("stress vector must have six components")
@@ -42,6 +49,7 @@ def stress_from_voigt(vector: np.ndarray) -> np.ndarray:
 
 
 def strain_from_voigt(vector: np.ndarray) -> np.ndarray:
+    """Rebuild a strain tensor from engineering strain components."""
     value = np.asarray(vector, dtype=float)
     if value.shape != (6,):
         raise ValueError("strain vector must have six components")
@@ -53,6 +61,7 @@ def strain_from_voigt(vector: np.ndarray) -> np.ndarray:
 
 
 def engineering_strain_basis(component: int) -> np.ndarray:
+    """Unit engineering-strain perturbation used to probe the tangent."""
     vector = np.zeros(6)
     vector[component] = 1.0
     return strain_from_voigt(vector)

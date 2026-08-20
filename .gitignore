@@ -11,6 +11,7 @@ myenv/
 
 # Temporary / scratch
 tmp/
+*.log
 
 # Generated results and outputs
 png/

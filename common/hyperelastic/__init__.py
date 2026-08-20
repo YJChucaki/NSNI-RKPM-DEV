@@ -19,7 +19,7 @@ from .neo_hookean import (
     ElguedjNeoHookean,
     MaterialResponse,
     NeoHookean,
-    WangNeoHookean,
+    PunchNeoHookean,
 )
 from .newton import (
     LinearConstraints,
@@ -41,7 +41,7 @@ from .voigt import (
 __all__ = [
     "MaterialResponse",
     "NeoHookean",
-    "WangNeoHookean",
+    "PunchNeoHookean",
     "ElguedjNeoHookean",
     "AssemblyResult",
     "TotalLagrangianRKPMAssembler",

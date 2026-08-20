@@ -1,4 +1,39 @@
-"""Load-stepped Newton solver for Total-Lagrangian RKPM equilibrium."""
+"""Load-stepped Newton solver for Total-Lagrangian RKPM equilibrium.
+
+The equilibrium path is traced by scaling the reference external force with
+a load factor ``lambda``.  At each load step the residual
+
+.. math::
+
+   R(u, \\lambda) = f_{\\mathrm{int}}(u) - \\lambda f_{\\mathrm{ext}}
+
+is driven to zero by Newton--Raphson iterations with the consistent tangent
+``K = df_int/du``:
+
+.. math::
+
+   K\\,\\Delta u = -R, \\qquad u \\leftarrow u + \\alpha\\,\\Delta u,
+
+where ``alpha`` is the Armijo backtracking step.  Essential boundary
+conditions are either eliminated (``fixed_dofs``), enforced with Lagrange
+multipliers in a saddle-point system
+
+.. math::
+
+   \\begin{bmatrix} K & C^T \\\\ C & 0 \\end{bmatrix}
+   \\begin{bmatrix} \\Delta u \\\\ \\Delta \\lambda \\end{bmatrix}
+   = -\\begin{bmatrix} R \\\\ C u - \\lambda \\bar{u} \\end{bmatrix},
+
+or enforced with a quadratic penalty
+
+.. math::
+
+   \\Pi_{\\mathrm{pen}} = \\frac{\\alpha_p}{2}\\|C u - \\lambda \\bar{u}\\|^2,
+   \\qquad
+   R_{\\mathrm{pen}} = \\alpha_p C^T (C u - \\lambda \\bar{u}),
+   \\qquad
+   K_{\\mathrm{pen}} = \\alpha_p C^T C.
+"""
 
 from __future__ import annotations
 
@@ -29,7 +64,12 @@ class LinearConstraints:
 
 @dataclass(frozen=True)
 class PenaltyConstraints:
-    """Load-proportional constraints enforced by a quadratic penalty."""
+    """Load-proportional constraints enforced by a quadratic penalty.
+
+    ``alpha_p = penalty_parameter`` is the penalty stiffness; larger values
+    enforce ``C u = lambda bar(u)`` more accurately at the price of a worse
+    condition number.
+    """
 
     matrix: csr_matrix
     values: np.ndarray
@@ -49,6 +89,13 @@ class PenaltyConstraints:
 
 @dataclass(frozen=True)
 class NewtonOptions:
+    """Tunable parameters of the load-stepped Newton solver.
+
+    ``load_step_exponent`` biases the load factor schedule
+    ``lambda_k = (k/n)^p``; ``p > 1`` clusters small steps near the start
+    (useful for strongly nonlinear early response).
+    """
+
     load_steps: int = 10
     load_step_exponent: float = 1.0
     use_secant_predictor: bool = False
@@ -76,6 +123,8 @@ class NewtonOptions:
 
 @dataclass(frozen=True)
 class NewtonIteration:
+    """One recorded Newton iterate (for convergence-history output)."""
+
     load_step: int
     load_factor: float
     iteration: int
@@ -88,6 +137,8 @@ class NewtonIteration:
 
 @dataclass(frozen=True)
 class NewtonResult:
+    """Converged solution of the load-stepped solve."""
+
     displacement_coefficients: np.ndarray
     multipliers: np.ndarray
     iterations: tuple[NewtonIteration, ...]
@@ -140,6 +191,14 @@ class LoadSteppedNewtonSolver:
         self.options = NewtonOptions() if options is None else options
 
     def solve(self, initial_coefficients: np.ndarray | None = None) -> NewtonResult:
+        """Run the load-stepped Newton--Raphson procedure.
+
+        Load factors ``lambda_k = (k/n)^p`` for ``k = 1..n``.  If a secant
+        predictor is enabled, each new load step starts from the extrapolation
+        of the previous two converged states (or a proportional scaling when
+        only one state exists).  Convergence is measured on the relative
+        residual ``||R|| / max(1, ||lambda f_ext||)``.
+        """
         if initial_coefficients is None:
             displacement = np.zeros((
                 self.assembler.num_nodes, self.assembler.dimension))
@@ -254,6 +313,13 @@ class LoadSteppedNewtonSolver:
         return NewtonResult(displacement, multipliers, tuple(history))
 
     def _reduced_residual(self, residual, displacement, multipliers, load_factor):
+        """Residual on the free DOFs, optionally augmented by multipliers.
+
+        Without constraints: ``R_free``.  With ``C u = lambda bar(u)``: the
+        equilibrium block gains ``C^T lambda`` and the constraint residual
+        ``C u - lambda bar(u)`` is appended, forming the saddle-point
+        residual ``[R_free + C^T lambda; C u - lambda bar(u)]``.
+        """
         equilibrium = residual[self.free_dofs].copy()
         if self.constraints is None:
             return equilibrium, np.zeros(0)
@@ -263,6 +329,7 @@ class LoadSteppedNewtonSolver:
         return equilibrium, np.asarray(constraint_residual).ravel()
 
     def _penalty_terms(self, displacement, load_factor):
+        """Penalty residual and tangent ``alpha_p C^T C`` (see module docstring)."""
         penalty = self.penalty_constraints
         error = penalty.matrix @ displacement-load_factor*penalty.values
         residual = penalty.penalty_parameter*(penalty.matrix.T @ error)
@@ -270,6 +337,14 @@ class LoadSteppedNewtonSolver:
         return np.asarray(residual).ravel(), tangent.tocsr()
 
     def _linear_increment(self, tangent, combined_residual):
+        """Solve the linearized Newton system for the increment.
+
+        Without constraints the free block is solved after a symmetric Jacobi
+        equilibration (``S = diag(|K_ii|^{-1/2})``, ``K_e = S K S``) which
+        only rescales the equations and greatly improves conditioning when
+        ``kappa/mu`` is large.  With multiplier constraints the saddle-point
+        system of the module docstring is solved directly.
+        """
         stiffness = tangent[self.free_dofs][:, self.free_dofs]
         if self.constraints is None:
             # Symmetric Jacobi equilibration is essential when the bulk and
@@ -295,6 +370,14 @@ class LoadSteppedNewtonSolver:
     def _line_search(
             self, displacement, multipliers, increment, multiplier_increment,
             load_factor, base_norm):
+        """Armijo backtracking on the residual norm.
+
+        Accept the step ``alpha`` once
+        ``||R(u + alpha du, lambda)|| <= (1 - c*alpha) ||R(u, lambda)||``
+        with Armijo coefficient ``c``; halve ``alpha`` otherwise.  Trial
+        states that produce an invalid configuration (``det(F) <= 0``) are
+        also rejected and halved.
+        """
         step_length = 1.0
         base_vector = displacement.ravel()
         while step_length >= self.options.minimum_step_length:

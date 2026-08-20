@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT/"common"))
 
 from updated_lagrangian import (  # noqa: E402
     UpdatedLagrangianRKPMAssembler,
-    UpdatedLagrangianWangNeoHookean,
+    UpdatedLagrangianPunchNeoHookean,
 )
 from updated_lagrangian.voigt import strain_to_voigt, stress_to_voigt  # noqa: E402
 from updated_lagrangian.kinematics import deviatoric  # noqa: E402
@@ -35,22 +35,22 @@ def synthetic_3d_assembler(stabilization_scale=0.0, mode="none"):
         hessians=[hessian.copy() for _ in range(8)],
         integration_volume=np.full(8, 0.125),
         centered_second_moment=np.tile(np.eye(3)*0.04, (8, 1, 1)),
-        material=UpdatedLagrangianWangNeoHookean(80.194, 400889.806),
+        material=UpdatedLagrangianPunchNeoHookean(80.194, 400889.806),
         stabilization_scale=stabilization_scale,
         stabilization_mode=mode,
         dimension=3)
 
 
-class TestUpdatedLagrangianWangMaterial(unittest.TestCase):
+class TestUpdatedLagrangianPunchMaterial(unittest.TestCase):
     def setUp(self):
-        self.material = UpdatedLagrangianWangNeoHookean(80.194, 400889.806)
+        self.material = UpdatedLagrangianPunchNeoHookean(80.194, 400889.806)
         self.F = np.array([
             [1.03, 0.04, -0.01],
             [0.02, 0.98, 0.03],
             [0.01, -0.02, 0.995],
         ])
 
-    def test_exact_wang_cauchy_stress_and_deviatoric_channel(self):
+    def test_exact_punch_cauchy_stress_and_deviatoric_channel(self):
         response = self.material.evaluate(self.F)
         J = np.linalg.det(self.F)
         b = self.F @ self.F.T
@@ -73,7 +73,7 @@ class TestUpdatedLagrangianWangMaterial(unittest.TestCase):
         for index, tensor in enumerate(tensors):
             np.testing.assert_allclose(projected[index], deviatoric(tensor))
 
-    def test_wang_energy_stress_and_tangent_derivatives(self):
+    def test_punch_energy_stress_and_tangent_derivatives(self):
         response = self.material.evaluate(self.F)
         engineering = strain_to_voigt(
             0.5*(self.F.T @ self.F-np.eye(3)))

@@ -12,6 +12,18 @@ hydrostatic pressure as point fields.  Cartesian particles become a VTK
 ``STRUCTURED_GRID``; perturbed particles are Delaunay-triangulated into a valid
 ``UNSTRUCTURED_GRID``.  ``--cell-data`` instead writes piecewise-constant
 pressure over the clipped Voronoi nodal integration cells.
+
+Physical fields written
+-----------------------
+* displacement ``u`` (mm) and its magnitude ``|u|``;
+* pressure ``p = -tr(sigma)/nDim`` (positive in compression; for the 2-D
+  plane-strain solutions ``sigma`` is the in-plane stress tensor and the
+  out-of-plane component is dropped);
+* piecewise-constant cell pressure over the clipped Voronoi cells
+  (``--cell-data``).
+
+The exporter only re-orders/regrids already computed scalar and vector
+fields; it performs no interpolation of the RKPM coefficients.
 """
 
 from __future__ import annotations

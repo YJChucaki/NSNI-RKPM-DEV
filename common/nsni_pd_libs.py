@@ -1,3 +1,30 @@
+"""Legacy two-dimensional quasi-static meshfree/PD solver library.
+
+This module is the historical core of the project.  It implements
+``QSsolver2D`` -- a 2-D quasi-static solver that builds the particle grid,
+Voronoi volumes, neighbour lists and boundary conditions and solves
+linearized elasticity -- together with several derived peridynamic (PD)
+variants (``PD``, ``NSCPD``, ``BAPD``, ``BAPDSYM``, ``NSCPDDEV``).
+
+The modern RKPM solvers (``NIRKPM``, ``NSRKPM``, ``NSRKPMDEV``) live in
+``sin-cos/`` and are imported lazily through the module-level ``__getattr__``
+at the bottom of this file, which avoids a circular import while keeping the
+``import nsni_pd_libs as ns`` idiom used by every example script.
+
+Conventions: plane-strain linear elasticity with material matrices built
+from ``E`` and ``nu``; the manufactured (exact) problems currently used are
+the 2-D sinusoidal displacement field
+
+.. math::
+
+   u_1 = C\\sin\\left(\\frac{\\pi x}{2}\\right)\\cos\\left(\\frac{\\pi y}{2}\\right),
+   \\qquad
+   u_2 = C\\cos\\left(\\frac{\\pi x}{2}\\right)\\sin\\left(\\frac{\\pi y}{2}\\right),
+
+and the Timoshenko cantilever field, with body forces obtained from the
+equilibrium ``div(P) + b = 0``.
+"""
+
 import numpy as np
 import numpy.ma as ma
 import scipy.spatial
@@ -21,6 +48,23 @@ from matplotlib.ticker import MaxNLocator
 #A 2-D quasi-static solver
 
 class QSsolver2D:
+    """Two-dimensional quasi-static meshfree solver (legacy base class).
+
+    Responsibilities:
+
+    * create and refine the particle grid (optionally perturbed and padded
+      with fictitious/ghost layers);
+    * compute Voronoi (nodal) integration areas/volumes;
+    * find neighbour sets inside the interaction horizon;
+    * evaluate influence (kernel) functions and their derivatives;
+    * assemble the linearized stiffness matrix and solve for the displacement
+      coefficients;
+    * evaluate errors against manufactured exact solutions and plot results.
+
+    The RKPM subclasses in ``sin-cos/`` replace the assembly/solve stage with
+    their own stabilized nodal-integration stiffness while reusing all grid,
+    neighbour and post-processing machinery here.
+    """
     
     def __init__(self, square_length_x_negative, square_length_x_positive, 
                  square_length_y_negative, square_length_y_positive,
@@ -422,10 +466,13 @@ class QSsolver2D:
             #E = 1/2 (F^T + F) - I
             I = np.tile(np.eye(nDim),(num_nodes,1,1)) #identity tensor
             #eps = 1/2 * (np.einsum('ijk,ijl->ikl', def_grad, def_grad) - I)
+            # Linearized (infinitesimal) strain: eps = sym(grad u) = 1/2 (F + F^T) - I
             eps = 0.5 * (def_grad + def_grad.transpose(0,2,1)) - I
             
             #2nd Piola stress is the energy conjugate of Green-Lagrange strain
             #Assume the problem is plane-strain in 2-D or is 3-D (needs modification for plane-stress)
+            # Isotropic Hooke law (plane strain / 3-D):
+            #   S = 3 kappa eps_vol + 2 mu dev(eps),  eps_vol = tr(eps)/3 * I
             volumetric_strain = 1.0/3.0 * np.einsum('i,jk->ijk', eps.trace(axis1=1, axis2=2), np.eye(nDim))
             deviatoric_strain = eps - volumetric_strain 
             second_PK_stress = 3.0 * bulk_modulus * volumetric_strain \

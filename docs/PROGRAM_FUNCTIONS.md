@@ -114,7 +114,7 @@ venv/bin/python incompressible-block-3d/run_full_block3d.py
 common/hyperelastic/
 cantilever_hyperelastic/
 cook_membrane_hyperelastic/
-wang_punch_hyperelastic/
+punch_hyperelastic/
 ```
 
 例如 TL Cook membrane：
@@ -189,14 +189,14 @@ venv/bin/python cook_membrane_updated_lagrangian/run_cook_membrane_ul.py \
 
 近不可压缩材料默认初始增量为 `min(1/load_steps, 0.05*mu/kappa)`，用于跨过零位移附近的强非线性区。不要为了加速而盲目增大该参数；应同时检查拒绝步、最终残差和最小 `J`。
 
-## 6. Updated-Lagrangian Wang 三维 punch
+## 6. Updated-Lagrangian 三维 punch
 
 ### 6.1 半结构与参数
 
 - 模型：`x>=0` 的 `1/2` 结构；
-- 材料：Wang 可压缩 Neo-Hookean；
+- 材料：Punch Neo-Hookean；
 - 方法：`NIRKPM`、`NSRKPM`、`NSRKPMDEV`；
-- 目标网格：full level `4、8、12`；
+- 目标网格：full level `4、8、12、16`；
 - 目标荷载：`80、160、240、320 MPa`；
 - 主结果：`results_half_ul_recomputed_20260817/`。
 
@@ -206,13 +206,13 @@ venv/bin/python cook_membrane_updated_lagrangian/run_cook_membrane_ul.py \
 
 ```bash
 venv/bin/python \
-  wang_punch_updated_lagrangian_half/run_wang_punch_half_ul.py \
+  punch_updated_lagrangian_half/run_punch_half_ul.py \
   --methods NIRKPM,NSRKPM,NSRKPMDEV \
-  --levels 4,8,12 --pressures 80,160,240,320 \
+  --levels 4,8,12,16 --pressures 80,160,240,320 \
   --workers 3 --boundary-enforcement penalty \
   --resume-existing \
   --output-root \
-  wang_punch_updated_lagrangian_half/results_half_ul_recomputed_20260817
+  punch_updated_lagrangian_half/results_half_ul_recomputed_20260817
 ```
 
 并行原则：不同方法/网格组并行，同组压力顺序续算。`--workers 3` 通常适合三方法并行；继续增加进程会增加内存占用，而且单个大算例不会因此自动拆分到多核。
@@ -225,10 +225,10 @@ venv/bin/python \
 
 ```bash
 venv/bin/python \
-  wang_punch_updated_lagrangian_half/run_wang_punch_half_ul.py \
-  --replot-existing --levels 4,8,12 \
+  punch_updated_lagrangian_half/run_punch_half_ul.py \
+  --replot-existing --levels 4,8,12,16 \
   --output-root \
-  wang_punch_updated_lagrangian_half/results_half_ul_recomputed_20260817
+  punch_updated_lagrangian_half/results_half_ul_recomputed_20260817
 ```
 
 位移和压力绘制在变形后的六个外表面；每个算例独立计算 colorbar 范围。该命令只读取现有结果，不进行 Newton 求解。
@@ -237,10 +237,10 @@ venv/bin/python \
 
 ```bash
 venv/bin/python \
-  wang_punch_updated_lagrangian_half/run_wang_punch_half_ul.py \
-  --export-vtk-existing --levels 4,8,12 \
+  punch_updated_lagrangian_half/run_punch_half_ul.py \
+  --export-vtk-existing --levels 4,8,12,16 \
   --output-root \
-  wang_punch_updated_lagrangian_half/results_half_ul_recomputed_20260817
+  punch_updated_lagrangian_half/results_half_ul_recomputed_20260817
 ```
 
 每个算例生成：
@@ -255,17 +255,74 @@ VTK 是 `STRUCTURED_GRID`，包含 `displacement`、`displacement_magnitude`、`
 
 ```bash
 venv/bin/python \
-  wang_punch_updated_lagrangian_half/summarize_wang_punch_results.py \
-  wang_punch_updated_lagrangian_half/results_half_ul_recomputed_20260817 \
-  --levels 4,8,12
+  punch_updated_lagrangian_half/summarize_punch_results.py \
+  punch_updated_lagrangian_half/results_half_ul_recomputed_20260817 \
+  --levels 4,8,12,16
 
 venv/bin/python \
-  wang_punch_updated_lagrangian_half/plot_level_convergence.py
+  punch_updated_lagrangian_half/plot_level_convergence.py
 ```
 
-汇总脚本只读取所选 level 的 `summary.json`。level 16 临时或中断目录不会进入指定为 `4,8,12` 的结果。
+汇总脚本只读取所选 level 的 `summary.json`。level 16 的 12 个算例已全部完成并纳入默认汇总；若只关心 `4/8/12`，可把 `--levels` 改为 `4,8,12`。
 
-## 7. ParaView 查看 VTK
+## 7. Updated-Lagrangian 方柱扭转
+
+`twist_updated_lagrangian/run_twist_ul.py` 复现 `方柱扭转.tex` 的三维方柱
+大扭转算例：参考域为 `[-0.5,0.5]×[-0.5,0.5]×[0,6] mm`，材料参数为
+`mu=5704.7 MPa`、`K=283333 MPa`，底面固定，顶面绕 `z` 轴规定
+`360°` 非齐次目标位移，侧面自由。边界采用罚函数约束，文档建议的 `5×5×30`
+节点网格可这样运行：
+
+```bash
+venv/bin/python twist_updated_lagrangian/run_twist_ul.py \
+  --method NSRKPMDEV --nodes 5x5x30 \
+  --penalty-factor 100 --initial-load-increment 0.005 \
+  --maximum-load-increment 0.02
+```
+
+可用方法为 `NIRKPM`、`NSRKPM` 和 `NSRKPMDEV`。罚约束中的非齐次顶面目标值按
+`theta=lambda*2*pi` 逐步更新。输出目录中的
+`summary.json`、`newton_history.csv`、`torque_twist_history.csv`、节点/积分点
+场文件、`displacement_pressure_fields.vtk` 和两个外表面云图与三维 punch
+算例保持同一组织方式；扭矩和应变能随转角记录在 `torque_twist_history.csv`。
+
+### 7.1 逐荷载步 VTK/PVD 时间序列
+
+新求解默认把零荷载状态和每个已接受荷载步的真实节点位移、压力及六分量
+Cauchy 应力写入：
+
+```text
+load_step_fields.npz
+vtk_load_steps/twist_0000.vtk
+vtk_load_steps/twist_0001.vtk
+...
+vtk_load_steps/load_step_manifest.csv
+vtk_load_steps/twist_series.pvd
+```
+
+每个 VTK 包含 `displacement`、`displacement_magnitude`、
+`hydrostatic_pressure` 和 `stress`。PVD 的时间坐标为扭转角度，可直接用于动画。
+如果长计算阶段只想保存紧凑归档，可加 `--no-write-load-step-vtk`；随后运行：
+
+```bash
+venv/bin/python twist_updated_lagrangian/export_twist_vtk_series.py \
+  twist_updated_lagrangian/results_updated_lagrangian
+```
+
+参数既可给单个算例目录，也可给包含多个算例的结果根目录。该命令只读取
+`nodes_mm.txt` 和 `load_step_fields.npz`，不执行 Newton。
+
+### 7.2 旧正式结果的限制
+
+`twist_updated_lagrangian/results_360deg/` 中现有三种方法只保存了最终位移系数；
+`torque_twist_history.csv` 只有荷载因子、扭矩、能量和 `J` 范围，没有中间位移
+自由度。因此无法从旧数据精确输出每个荷载步的位移和压力，必须重新计算一次。
+禁止把最终位移按荷载因子缩放后作为非线性收敛路径。
+
+旧正式结果分别记录 NIRKPM 51、NSRKPM 42、NSRKPMDEV 49 个接受步，累计计算
+约 `27.3 h`。是否重算应在安排计算资源和新输出目录后再决定。
+
+## 8. ParaView 查看 VTK
 
 1. 打开某算例的 `displacement_pressure_fields.vtk`；
 2. 点击 `Apply`；
@@ -278,9 +335,12 @@ venv/bin/python \
 
 VTK 的 `POINTS` 是参考坐标，不要在读入后再把坐标手工加一次位移，否则会造成双重变形。
 
-## 8. 结果字段说明
+twist 动画应直接打开 `vtk_load_steps/twist_series.pvd`，再执行上述 Surface、
+Warp By Vector 和着色步骤。ParaView 会按 PVD 中的扭转角时间值播放所有帧。
 
-### 8.1 Newton 历史
+## 9. 结果字段说明
+
+### 9.1 Newton 历史
 
 `newton_history.csv` 主要字段：
 
@@ -295,7 +355,7 @@ VTK 的 `POINTS` 是参考坐标，不要在读入后再把坐标手工加一次
 
 正常收敛不要求每次迭代严格单调，但接受步应在容限内结束；线搜索或载荷二分后恢复下降属于正常行为。若残差长期平台、反复达到最大迭代数或 `J` 接近零，应检查切线、载荷增量和边界条件，而不是只放宽容限。
 
-### 8.2 三维 punch 压力
+### 9.2 三维 punch 压力
 
 压力统一为：
 
@@ -305,7 +365,7 @@ p = -tr(sigma) / 3
 
 压缩为正。`integration_pressure_mpa.txt` 是积分点压力；`surface_pressure_mpa.txt` 是投影到节点后的 surface/VTK 压力。比较 PNG、TXT 和 VTK 范围时必须比较同一种场。
 
-### 8.3 位移
+### 9.3 位移
 
 - `displacement_coefficients_mm.txt`：RKPM 非插值未知系数；
 - `displacement_mm.txt`：节点处重构物理位移；
@@ -313,7 +373,7 @@ p = -tr(sigma) / 3
 
 云图和 VTK 使用 `displacement_mm.txt`，不能直接把系数当作节点物理位移。
 
-## 9. 测试与交付检查
+## 10. 测试与交付检查
 
 完整测试：
 
@@ -324,14 +384,17 @@ venv/bin/python -m unittest discover -s driven-cavity -p 'test_*.py'
 venv/bin/python -m unittest discover -s incompressible-block-3d -p 'test_*.py'
 ```
 
-当前基线为 101 项全部通过。只修改 UL 核心时，至少先运行：
+2026-08-20 完整执行上述四组命令：`tests/` 74 项、`sin-cos/` 12 项、
+`driven-cavity/` 1 项、`incompressible-block-3d/` 21 项，共 108 项全部通过。
+只修改 UL 核心时，至少先运行：
 
 ```bash
 venv/bin/python -m unittest \
   tests.test_updated_lagrangian \
   tests.test_updated_lagrangian_3d \
   tests.test_cook_membrane_updated_lagrangian \
-  tests.test_wang_punch_half_ul
+  tests.test_punch_half_ul \
+  tests.test_twist_updated_lagrangian
 ```
 
 交付前还应确认：
@@ -344,7 +407,7 @@ venv/bin/python -m unittest \
 - PNG 使用 surface，且方法之间没有错误共享 colorbar；
 - VTK 通过 common 校验并可在 ParaView 打开。
 
-## 10. 性能维护建议
+## 11. 性能维护建议
 
 - 三种方法并行优先使用 `--workers 3`；
 - 保持每个进程的 BLAS 线程数为 1，避免 CPU 超额订阅；
@@ -352,15 +415,16 @@ venv/bin/python -m unittest \
 - 大网格先跑单一方法和最低压力，估算内存与单步时间；
 - 使用 `--resume-existing`，避免因中断重复已完成算例；
 - PNG 重绘和 VTK 导出使用专用选项，不要重跑 Newton；
+- twist 只有存在 `load_step_fields.npz` 时才能免 Newton 重导逐步 VTK；旧 final-only 结果不满足条件；
 - level 16 以上计算前检查可用内存，当前代码尚未实现单算例的分布式并行。
 
-## 11. 常见问题
+## 12. 常见问题
 
-### 11.1 `venv/bin/activate` 不存在
+### 12.1 `venv/bin/activate` 不存在
 
 确认仓库路径和 `venv/` 是否完整。当前工作区已具有该文件；若在其他副本中缺失，需要重新建立环境，不能只复制 `activate` 文件。
 
-### 11.2 `ModuleNotFoundError: matplotlib`
+### 12.2 `ModuleNotFoundError: matplotlib`
 
 使用了错误解释器。执行：
 
@@ -370,19 +434,25 @@ venv/bin/python -c "import numpy, scipy, matplotlib"
 
 通过后再用同一个 `venv/bin/python` 运行算例。
 
-### 11.3 三维计算很慢
+### 12.3 三维计算很慢
 
 RKPM 支持域、Hessian、高阶稳定化、稀疏切线和 Newton 多次重组装共同决定成本。多进程只能并行独立算例；level 加倍会显著增加节点、自由度、支持域和内存，不能按线性时间估计。
 
-### 11.4 NSRKPMDEV 细网格点值不是单调收敛
+### 12.4 NSRKPMDEV 细网格点值不是单调收敛
 
 局部 punch 荷载下的中心点位移对支持域和稳定化敏感。先检查残差、`J`、边界误差、加载面积和独立重算；这些均正常时，轻微非单调不等同于程序错误。
 
-### 11.5 VTK 中看不到变形
+### 12.5 VTK 中看不到变形
 
 VTK 默认显示参考网格。添加 `Warp By Vector` 并选择 `displacement`；不要改为点显示，Representation 应使用 `Surface`。
 
-## 12. 文档维护约定
+### 12.6 twist 导出器提示没有 `load_step_fields.npz`
+
+说明结果来自旧版求解器，只保存了最终场。标量扭矩历史不足以恢复中间位移和
+压力；使用更新后的 `run_twist_ul.py` 重算一次。不要用最终 VTK 复制或缩放生成
+看似完整但不满足逐步平衡的动画。
+
+## 13. 文档维护约定
 
 - 开发完成情况和测试数字更新到 `DEVELOPMENT_PROGRESS.md`；
 - 模块依赖、公式边界和数据流更新到 `PROGRAM_ARCHITECTURE.md`；

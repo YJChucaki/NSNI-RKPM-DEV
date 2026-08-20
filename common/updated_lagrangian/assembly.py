@@ -1,4 +1,47 @@
-"""Spatial RKPM residual and consistent updated-Lagrangian tangent."""
+"""Spatial RKPM residual and consistent updated-Lagrangian tangent.
+
+Weak form (current configuration)
+---------------------------------
+Integration is performed at the centroid ``X_K`` of every nodal cell, using
+the reference gradients ``G_I``, the spatial gradients ``g_I = G_I F^-1``
+and the spatial test-function matrix ``A`` (rows ``g_I`` per DOF).  The
+standard internal force is
+
+.. math::
+
+   f_{\\mathrm{int}} = \\sum_K \\omega_K J_K\\, A_K : \\sigma_K,
+
+where ``sigma`` is the Cauchy stress.  The NSRKPMDEV Taylor correction reads
+
+.. math::
+
+   f^{\\mathrm{stab}} = \\sum_K \\gamma\\,\\omega_K J_K\\,
+   M_K^{ab}\\, A^{\\mathrm{dev}}_{,a} : \\sigma^{\\mathrm{iso}}_{,b},
+
+where ``M`` is the normalized second moment about the integration point
+(its first moment vanishes by centering), ``A_dev`` the deviatoric
+projection of the test-function derivative and ``sigma_iso`` the isochoric
+Cauchy stress.  The stress gradient is
+
+.. math::
+
+   \\sigma_{,a} = -\\alpha_a\\,\\sigma
+   + \\frac{1}{J}\\left( F_{,a} S F^T + F \\dot S_{,a} F^T
+   + F S F_{,a}^T \\right), \\qquad
+   \\alpha_a = \\operatorname{tr}\\left(F^{-1} F_{,a}\\right),
+
+obtained by differentiating ``sigma = F S F^T / J``.
+
+Linearization
+-------------
+The tangent is the full directional derivative of the residual.  For each
+increment direction ``delta d`` the code computes ``delta F``,
+``delta F_,a``, ``delta sigma``, ``delta A``, ``delta A_,a``,
+``delta sigma_,a`` and the third-order material term
+``d(D)/d(E) : delta E`` (central-difference), then contracts them with the
+cell volume; the tangent is assembled column by column, which keeps every
+term analytic except the optional third-order one.
+"""
 
 from __future__ import annotations
 
@@ -199,11 +242,21 @@ class UpdatedLagrangianRKPMAssembler:
     def _point_response(
             self, coefficients, gradients, hessians, volume, moment,
             need_tangent):
+        """Local residual (and tangent) of one integration cell.
+
+        Per cell the code computes ``F``, ``F_,a``, the Cauchy response, the
+        spatial gradients ``g``, ``g_,a``, the test tensors ``A``/``A_,a``
+        (deviatorically projected for the isochoric channel), the stress
+        gradient ``sigma_,a`` from ``alpha = tr(F^-1 F_,a)`` and then the
+        standard and stabilized force contributions.
+        """
         F, Fgrad = deformation_kinematics(coefficients, gradients, hessians)
         Finv = np.linalg.inv(F)
         response = self.material.evaluate(F)
         g, ggrad = spatial_shape_kinematics(F, Fgrad, gradients, hessians)
         A, Agrad, Htest = self._test_tensors(g, ggrad)
+        # full mode stabilizes with the full test-function derivative A_,a;
+        # isochoric mode projects it deviatorically (A_dev_,a).
         stabilization_test = (
             Agrad if self.stabilization_mode == "full" else Htest)
         Egrad = np.array([
@@ -218,28 +271,34 @@ class UpdatedLagrangianRKPMAssembler:
             stabilization_second_piola = response.second_piola_iso
             stabilization_tangent = response.tangent_iso
             stabilization_cauchy = response.cauchy_iso
+        # S_,a = dS/dE : E_,a  (reference stress gradient), Voigt form
         stabilization_stress_grad = np.array([
             stress_from_voigt(stabilization_tangent @ item) for item in egrad])
+        # alpha_a = tr(F^-1 F_,a)  -- logarithmic volume-derivative factor
         alpha = np.array([
             np.trace(Finv @ Fgrad[direction])
             for direction in range(self.dimension)])
         Q = np.empty((self.dimension, 3, 3))
         stabilization_cauchy_grad = np.empty((self.dimension, 3, 3))
         for direction in range(self.dimension):
+            # Q_a = F_,a S F^T + F S_,a F^T + F S F_,a^T
             Q[direction] = (
                 Fgrad[direction] @ stabilization_second_piola @ F.T
                 + F @ stabilization_stress_grad[direction] @ F.T
                 + F @ stabilization_second_piola @ Fgrad[direction].T)
+            # sigma_,a = -alpha_a sigma + Q_a / J
             stabilization_cauchy_grad[direction] = (
                 -alpha[direction]*stabilization_cauchy
                 + Q[direction]/response.jacobian)
 
+        # Standard internal force:  f = omega J (A : sigma)
         local_force = volume*response.jacobian*np.einsum(
             "qij,ij->q", A, response.cauchy)
         use_stabilization = (
             self.stabilization_mode != "none"
             and self.stabilization_scale > 0.0)
         if use_stabilization:
+            # Stabilized force:  gamma omega J M_ab (A_dev_,a : sigma_iso_,b)
             local_force += (
                 self.stabilization_scale*volume*response.jacobian
                 * np.einsum(
@@ -259,6 +318,8 @@ class UpdatedLagrangianRKPMAssembler:
         local_tangent = np.empty((ndof, ndof))
         for column in range(ndof):
             particle, component = divmod(column, self.dimension)
+            # Directional increment:  delta F = e_component (x) g_particle,
+            # delta F_,a = e_component (x) (N_particle),Aa
             delta_F = np.zeros((3, 3))
             delta_F[component, :self.dimension] = gradients[particle]
             delta_Fgrad = np.zeros((self.dimension, 3, 3))
@@ -283,17 +344,34 @@ class UpdatedLagrangianRKPMAssembler:
             stabilization_test,
             delta_F, delta_Fgrad, third_stabilization,
             use_stabilization):
+        """Tangent column for one increment direction ``(particle, component)``.
+
+        The standard tangent linearizes ``f = omega J (A : sigma)``:
+
+        * ``delta J / J = tr(delta F F^-1)`` multiplies the base term;
+        * ``delta A = -A delta F F^-1`` (spatial gradient pull-back);
+        * ``delta sigma`` combines the geometric part (``L sigma + sigma L^T``
+          with ``L = delta F F^-1``) and the material part
+          ``F (dS/dE : delta E) F^T / J``.
+
+        The stabilized tangent additionally linearizes the Taylor correction:
+        ``delta sigma_,a`` (which involves ``delta alpha``, ``delta Q`` and
+        ``delta S_,a``), ``delta A_dev_,a`` and the third-order term
+        ``d(D)/dE : delta E``.
+        """
         incremental_gradient = delta_F @ Finv
         trace_increment = float(np.trace(incremental_gradient))
         delta_E = self._sym(F.T @ delta_F)
         delta_e = strain_to_voigt(delta_E)
         delta_S = stress_from_voigt(response.tangent @ delta_e)
+        # delta sigma = -tr(L) sigma + L sigma + sigma L^T + F (dS:delta_E) F^T / J
         delta_sigma = (
             -trace_increment*response.cauchy
             + incremental_gradient @ response.cauchy
             + response.cauchy @ incremental_gradient.T
             + F @ delta_S @ F.T/response.jacobian)
         delta_A = -np.einsum("qij,jk->qik", A, incremental_gradient)
+        # d(omega J A:sigma)/du  =  omega J [ tr(L)(A:sigma) + delta A:sigma + A:delta_sigma ]
         result = volume*response.jacobian*(
             trace_increment*np.einsum("qij,ij->q", A, response.cauchy)
             + np.einsum("qij,ij->q", delta_A, response.cauchy)
@@ -311,9 +389,11 @@ class UpdatedLagrangianRKPMAssembler:
             + incremental_gradient @ stabilization_cauchy
             + stabilization_cauchy @ incremental_gradient.T
             + F @ delta_stabilization_second_piola @ F.T/response.jacobian)
+        # Third-order material term:  delta D = (dD/dE) : delta_E
         delta_stabilization_tangent = np.einsum(
             "ijg,g->ij", third_stabilization, delta_e)
         for direction in range(self.dimension):
+            # delta(F_,a F^-1) = delta F_,a F^-1 - L F_,a F^-1
             incremental_gradient_derivative[direction] = (
                 delta_Fgrad[direction] @ Finv
                 - delta_F @ Finv @ Fgrad[direction] @ Finv)
@@ -326,6 +406,7 @@ class UpdatedLagrangianRKPMAssembler:
             delta_stabilization_stress_grad = stress_from_voigt(
                 delta_stabilization_tangent @ egrad[direction]
                 + stabilization_tangent @ strain_to_voigt(delta_Egrad))
+            # delta Q_a = delta(F_,a S F^T + F S_,a F^T + F S F_,a^T)
             delta_Q = (
                 delta_Fgrad[direction] @ stabilization_second_piola @ F.T
                 + Fgrad[direction] @ delta_stabilization_second_piola @ F.T
@@ -336,6 +417,8 @@ class UpdatedLagrangianRKPMAssembler:
                 + delta_F @ stabilization_second_piola @ Fgrad[direction].T
                 + F @ delta_stabilization_second_piola @ Fgrad[direction].T
                 + F @ stabilization_second_piola @ delta_Fgrad[direction].T)
+            # delta sigma_,a = -delta alpha_a sigma - alpha_a delta sigma
+            #                 - tr(L) Q_a/J + delta Q_a/J
             delta_stabilization_cauchy_grad[direction] = (
                 -delta_alpha*stabilization_cauchy
                 - alpha[direction]*delta_stabilization_cauchy
@@ -351,6 +434,9 @@ class UpdatedLagrangianRKPMAssembler:
             else:
                 delta_stabilization_test[:, direction] = -deviatoric(raw_delta)
 
+        # Linearization of  gamma omega J M_ab (A_dev_,a : sigma_iso_,b):
+        # three channels -- the J factor, the test gradient and the stress
+        # gradient each get differentiated.
         base_contraction = np.einsum(
             "ab,qaij,bij->q", moment, stabilization_test,
             stabilization_cauchy_grad)
@@ -366,6 +452,15 @@ class UpdatedLagrangianRKPMAssembler:
         return result
 
     def _test_tensors(self, spatial_gradients, spatial_gradient_derivatives):
+        """Build the spatial test matrices ``A``, ``A_,a`` and ``A_dev_,a``.
+
+        ``A`` has one row per local DOF ``(particle, component)`` holding the
+        spatial gradient ``g_particle`` in slot ``component``; ``Agrad``
+        holds ``g_,a`` and ``Htest`` its deviatoric projection
+        ``dev(g_,a)``.  Contracting ``A`` with the Cauchy stress yields the
+        standard internal force per DOF; ``Htest`` is the NSRKPMDEV test
+        channel.
+        """
         support_size = spatial_gradients.shape[0]
         ndof = self.dimension*support_size
         A = np.zeros((ndof, 3, 3))

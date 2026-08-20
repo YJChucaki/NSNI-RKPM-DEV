@@ -1,4 +1,12 @@
-"""Independent load-stepped Newton solver for the spatial RKPM equations."""
+"""Independent load-stepped Newton solver for the spatial RKPM equations.
+
+This solver is a deliberately separate implementation from
+:mod:`hyperelastic.newton`: it only supports dead loads with optional
+penalty constraints and uses a symmetric Jacobi-equilibrated solve of the
+free system (no multiplier saddle point).  At load factor ``lambda`` the
+free residual ``R_free(u, lambda)`` is driven below the tolerance by
+Newton--Raphson updates ``K Delta u = -R`` with Armijo backtracking.
+"""
 
 from __future__ import annotations
 
@@ -14,15 +22,25 @@ from .assembly import UpdatedLagrangianRKPMAssembler
 
 @dataclass(frozen=True)
 class ULPenaltyConstraints:
+    """Penalty enforcement of ``matrix @ d = load_factor * values``.
+
+    The penalty stiffness ``alpha_p = penalty_parameter`` contributes
+    ``R_pen = alpha_p C^T (C u - lambda bar(u))`` and the constant tangent
+    ``K_pen = alpha_p C^T C`` (precomputed once in the solver).
+    """
+
     matrix: csr_matrix
-    values: np.ndarray
+    values: np.ndarray | Callable[[float], np.ndarray]
     penalty_parameter: float
 
     def __post_init__(self):
         matrix = csr_matrix(self.matrix)
-        values = np.asarray(self.values, dtype=float)
-        if matrix.shape[0] != values.size:
-            raise ValueError("penalty row count must equal values size")
+        if callable(self.values):
+            values = self.values
+        else:
+            values = np.asarray(self.values, dtype=float)
+            if matrix.shape[0] != values.size:
+                raise ValueError("penalty row count must equal values size")
         if not np.isfinite(self.penalty_parameter) or self.penalty_parameter <= 0.0:
             raise ValueError("penalty_parameter must be positive and finite")
         object.__setattr__(self, "matrix", matrix)
@@ -32,6 +50,8 @@ class ULPenaltyConstraints:
 
 @dataclass(frozen=True)
 class ULNewtonOptions:
+    """Tunable parameters of the updated-Lagrangian Newton solver."""
+
     load_steps: int = 10
     maximum_iterations: int = 35
     residual_tolerance: float = 1.0e-8
@@ -55,6 +75,8 @@ class ULNewtonOptions:
 
 @dataclass(frozen=True)
 class ULNewtonIteration:
+    """One recorded iterate of the UL Newton solve."""
+
     load_step: int
     load_factor: float
     iteration: int
@@ -67,6 +89,8 @@ class ULNewtonIteration:
 
 @dataclass(frozen=True)
 class ULNewtonResult:
+    """Converged solution of the UL load-stepped solve."""
+
     displacement_coefficients: np.ndarray
     iterations: tuple[ULNewtonIteration, ...]
 
@@ -80,7 +104,8 @@ class UpdatedLagrangianNewtonSolver:
             fixed_dofs: np.ndarray | None = None,
             penalty_constraints: ULPenaltyConstraints | None = None,
             options: ULNewtonOptions | None = None,
-            iteration_callback: Callable[[ULNewtonIteration], None] | None = None):
+            iteration_callback: Callable[[ULNewtonIteration], None] | None = None,
+            prescribed_values: np.ndarray | Callable[[float], np.ndarray] | None = None):
         self.assembler = assembler
         self.reference_external_force = np.asarray(
             reference_external_force, dtype=float)
@@ -94,12 +119,24 @@ class UpdatedLagrangianNewtonSolver:
             raise ValueError("fixed_dofs must be unique")
         self.free_dofs = np.setdiff1d(
             np.arange(assembler.num_dofs), self.fixed_dofs, assume_unique=True)
+        if prescribed_values is None:
+            self.prescribed_values = np.zeros(self.fixed_dofs.size)
+        elif callable(prescribed_values):
+            self.prescribed_values = prescribed_values
+        else:
+            values = np.asarray(prescribed_values, dtype=float)
+            if values.shape != (self.fixed_dofs.size,):
+                raise ValueError("prescribed_values must match fixed_dofs")
+            if not np.all(np.isfinite(values)):
+                raise ValueError("prescribed_values must be finite")
+            self.prescribed_values = values.copy()
         self.penalty_constraints = penalty_constraints
         if (penalty_constraints is not None
                 and penalty_constraints.matrix.shape[1] != assembler.num_dofs):
             raise ValueError("penalty constraint matrix has the wrong column count")
         self._penalty_tangent = None
         if penalty_constraints is not None:
+            # K_pen = alpha_p C^T C is constant; assemble it once.
             self._penalty_tangent = (
                 penalty_constraints.penalty_parameter
                 * (penalty_constraints.matrix.T @ penalty_constraints.matrix)
@@ -117,6 +154,13 @@ class UpdatedLagrangianNewtonSolver:
     def solve(
             self, initial_coefficients: np.ndarray | None = None,
             final_load_factor: float = 1.0) -> ULNewtonResult:
+        """Run the load-stepped solve up to ``final_load_factor``.
+
+        Each load step solves the nonlinear equilibrium
+        ``R(u, lambda) = 0`` with Newton--Raphson; the previous step's
+        converged displacement is the initial guess of the next one, which
+        implements load continuation for strongly nonlinear paths.
+        """
         if not 0.0 < final_load_factor <= 1.0:
             raise ValueError("final_load_factor must lie in (0,1]")
         if initial_coefficients is None:
@@ -135,9 +179,11 @@ class UpdatedLagrangianNewtonSolver:
         return ULNewtonResult(displacement, tuple(history))
 
     def _solve_load_factor(self, displacement, load_factor, load_step, history):
+        """Newton iterations for one fixed load factor ``lambda``."""
         force = load_factor*self.reference_external_force
+        fixed_values = self._fixed_values(load_factor)
         vector = displacement.ravel()
-        vector[self.fixed_dofs] = 0.0
+        vector[self.fixed_dofs] = fixed_values
         displacement = vector.reshape(displacement.shape)
         for iteration in range(self.options.maximum_iterations+1):
             state = self.assembler.assemble(
@@ -170,7 +216,7 @@ class UpdatedLagrangianNewtonSolver:
                 displacement, increment, load_factor, residual_norm)
             vector = displacement.ravel()
             vector[self.free_dofs] += step_length*increment
-            vector[self.fixed_dofs] = 0.0
+            vector[self.fixed_dofs] = fixed_values
             displacement = vector.reshape(displacement.shape)
             self._record_iteration(history, ULNewtonIteration(
                 load_step, load_factor, iteration, residual_norm,
@@ -185,12 +231,35 @@ class UpdatedLagrangianNewtonSolver:
             f"relative={relative_residual:.6e}, minimum J={state.minimum_jacobian:.6e}")
 
     def _penalty_residual(self, displacement, load_factor):
+        """Penalty residual ``alpha_p C^T (C u - lambda bar(u))``."""
         penalty = self.penalty_constraints
-        error = penalty.matrix @ displacement-load_factor*penalty.values
+        values = (penalty.values(load_factor) if callable(penalty.values)
+                  else load_factor*penalty.values)
+        values = np.asarray(values, dtype=float)
+        if values.shape != (penalty.matrix.shape[0],) or not np.all(np.isfinite(values)):
+            raise ValueError("penalty values callback returned an invalid array")
+        error = penalty.matrix @ displacement-values
         residual = penalty.penalty_parameter*(penalty.matrix.T @ error)
         return np.asarray(residual).ravel()
 
+    def _fixed_values(self, load_factor):
+        """Return prescribed values for the current load factor."""
+        if callable(self.prescribed_values):
+            values = np.asarray(self.prescribed_values(load_factor), dtype=float)
+        else:
+            values = np.asarray(self.prescribed_values, dtype=float)
+        if values.shape != (self.fixed_dofs.size,) or not np.all(np.isfinite(values)):
+            raise ValueError("prescribed_values callback returned an invalid array")
+        return values
+
     def _linear_increment(self, tangent, residual):
+        """Solve the equilibrated free system ``K Delta u = -R``.
+
+        Symmetric Jacobi scaling ``S = diag(|K_ii|^{-1/2})`` is applied
+        before the sparse solve and removed afterwards; it rescales the
+        equations only and is essential for near-incompressible
+        conditioning.
+        """
         stiffness = tangent[self.free_dofs][:, self.free_dofs]
         diagonal = np.abs(stiffness.diagonal())
         floor = np.finfo(float).eps*max(1.0, float(diagonal.max()))
@@ -203,13 +272,20 @@ class UpdatedLagrangianNewtonSolver:
         return inverse_sqrt*np.asarray(scaled)
 
     def _line_search(self, displacement, increment, load_factor, base_norm):
+        """Armijo backtracking on the free residual norm.
+
+        Accept ``alpha`` once ``||R_free(u + alpha du)|| <= (1 - c alpha)
+        ||R_free(u)||``; trial states that produce an invalid configuration
+        (``det(F) <= 0``) are rejected and halved.
+        """
         force = load_factor*self.reference_external_force
         base_vector = displacement.ravel()
+        fixed_values = self._fixed_values(load_factor)
         step_length = 1.0
         while step_length >= self.options.minimum_step_length:
             trial_vector = base_vector.copy()
             trial_vector[self.free_dofs] += step_length*increment
-            trial_vector[self.fixed_dofs] = 0.0
+            trial_vector[self.fixed_dofs] = fixed_values
             trial = trial_vector.reshape(displacement.shape)
             try:
                 state = self.assembler.assemble(

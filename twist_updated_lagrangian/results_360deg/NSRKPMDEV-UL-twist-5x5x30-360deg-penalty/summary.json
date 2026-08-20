@@ -1,0 +1,42 @@
+{
+  "formulation": "updated_lagrangian_spatial_3d",
+  "benchmark": "square_bar_finite_torsion",
+  "method": "NSRKPMDEV",
+  "stabilization_mode": "isochoric",
+  "boundary_enforcement": "penalty",
+  "penalty_parameter_n_per_mm": 7083325.0,
+  "grid_nx_ny_nz": [
+    5,
+    5,
+    30
+  ],
+  "nodes": 750,
+  "dofs": 2250,
+  "length_mm": 6.0,
+  "cross_section_mm": [
+    1.0,
+    1.0
+  ],
+  "twist_angle_degrees": 360.0,
+  "twist_angle_radians": 6.283185307179586,
+  "shear_modulus_mpa": 5704.7,
+  "bulk_modulus_mpa": 283333.0,
+  "poisson_ratio": 0.4899999848078254,
+  "reaction_torque_n_mm": -850.6916859220551,
+  "strain_energy_n_mm": 2593.3016235584773,
+  "minimum_integration_jacobian": 0.9900278266478221,
+  "maximum_integration_jacobian": 1.0119512885338637,
+  "mean_integration_jacobian": 0.9996342184947528,
+  "minimum_integration_pressure_mpa": -3366.1987154122357,
+  "maximum_integration_pressure_mpa": 2839.675612242403,
+  "maximum_bottom_displacement_error_mm": 2.0871665014268612e-05,
+  "maximum_top_prescribed_displacement_error_mm": 2.0871665014258244e-05,
+  "accepted_load_steps": 49,
+  "rejected_load_steps": 37,
+  "newton_records": 345,
+  "integration_partition_error": 1.3322676295501878e-15,
+  "integration_linear_reproduction_error": 7.105427357601002e-15,
+  "integration_gradient_reproduction_error": 1.6653345369377348e-14,
+  "maximum_integration_moment_condition": 61.210102441387,
+  "elapsed_seconds": 46497.73082327843
+}
