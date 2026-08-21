@@ -131,7 +131,7 @@ def plot_convergence(
 
     ax.set_title("NSRKPMDEV displacement convergence")
     ax.set_xlabel(r"Particle spacing $h$")
-    ax.set_ylabel(r"Displacement $L_2$ error")
+    ax.set_ylabel(r"Relative displacement $L_2$ error")
     ax.grid(True, which="both", linestyle="--", linewidth=0.6, alpha=0.45)
     ax.legend()
     fig.tight_layout()

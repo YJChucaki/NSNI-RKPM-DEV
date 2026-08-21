@@ -44,7 +44,7 @@ class NIRKPM(NSRKPMDEV):
                  List_of_coordinates_for_bc=np.array([]),
                  Convergence_criterion=1e-8, Max_solver_iterations=1,
                  order_of_accuracy=1, Steps_btw_jacobian_eval=1,
-                 Use_linearized_model=True):
+                 Use_linearized_model=True, Kernel_geometry='radial'):
         super().__init__(
             square_length_x_negative, square_length_x_positive,
             square_length_y_negative, square_length_y_positive,
@@ -59,7 +59,8 @@ class NIRKPM(NSRKPMDEV):
             order_of_accuracy=order_of_accuracy,
             Steps_btw_jacobian_eval=Steps_btw_jacobian_eval,
             Use_linearized_model=Use_linearized_model,
-            Stabilization_scale=0.0)
+            Stabilization_scale=0.0,
+            Kernel_geometry=Kernel_geometry)
         self.stabilization_scale = 0.0
 
     def assemble_system(self):

@@ -7,7 +7,9 @@ that runs with different Poisson ratios do not overwrite each other.
 """
 
 import argparse
+import json
 import os
+import re
 import time
 
 import numpy as np
@@ -32,6 +34,32 @@ max_possible_neighbors = 400
 
 def build_bc_polygons(num_fictitious_layers, h):
     """Ghost-layer strips around the four edges plus the four corners."""
+    if num_fictitious_layers == 0:
+        tolerance = h/3.0
+        polygons = np.array([
+            [(-1.0-tolerance, -1.0-tolerance),
+             (-1.0+tolerance, -1.0-tolerance),
+             (-1.0+tolerance, 1.0+tolerance),
+             (-1.0-tolerance, 1.0+tolerance),
+             (-1.0-tolerance, -1.0-tolerance)],
+            [(1.0-tolerance, -1.0-tolerance),
+             (1.0+tolerance, -1.0-tolerance),
+             (1.0+tolerance, 1.0+tolerance),
+             (1.0-tolerance, 1.0+tolerance),
+             (1.0-tolerance, -1.0-tolerance)],
+            [(-1.0-tolerance, -1.0-tolerance),
+             (1.0+tolerance, -1.0-tolerance),
+             (1.0+tolerance, -1.0+tolerance),
+             (-1.0-tolerance, -1.0+tolerance),
+             (-1.0-tolerance, -1.0-tolerance)],
+            [(-1.0-tolerance, 1.0-tolerance),
+             (1.0+tolerance, 1.0-tolerance),
+             (1.0+tolerance, 1.0+tolerance),
+             (-1.0-tolerance, 1.0+tolerance),
+             (-1.0-tolerance, 1.0-tolerance)],
+        ])
+        coordinates = np.tile(np.array([0, 1]), (4, 1))
+        return polygons, coordinates
     gx = num_fictitious_layers*h
     gy = num_fictitious_layers*h
     BC_xN = [(-1.0-gx, -1.0), (-1.0, -1.0), (-1.0, 1.0), (-1.0-gx, 1.0), (-1.0-gx, -1.0)]
@@ -48,10 +76,12 @@ def build_bc_polygons(num_fictitious_layers, h):
     return polygons, coordinates
 
 
-def build_problem(solver_class, refinement, nu_value):
-    num_fictitious_layers = N_order+1
+def build_problem(
+        solver_class, refinement, nu_value, horizon_factor=1.7,
+        ghost_layer=True, gradient_mode='explicit'):
+    num_fictitious_layers = N_order+1 if ghost_layer else 0
     h = dx_base/2**refinement
-    horizon = 2.01*h
+    horizon = horizon_factor*h
     polygons, coordinates = build_bc_polygons(num_fictitious_layers, h)
     kwargs = dict(
         square_length_x_negative=1.0, square_length_x_positive=1.0,
@@ -73,6 +103,7 @@ def build_problem(solver_class, refinement, nu_value):
         Use_linearized_model=True)
     if solver_class is not ns.NIRKPM:
         kwargs['Stabilization_scale'] = 1.0
+        kwargs['Gradient_mode'] = gradient_mode
     return solver_class(**kwargs)
 
 
@@ -85,13 +116,36 @@ def main():
                         help='Methods to run (default: all).')
     parser.add_argument('--nu', type=float, default=nu,
                         help='Poisson ratio (default: %g).' % nu)
+    parser.add_argument('--horizon-factor', type=float, default=1.7,
+                        help='Interaction-horizon radius divided by h (default: 1.7).')
+    parser.add_argument('--boundary-enforcement', choices=('lagrange', 'penalty', 'direct'),
+                        default='lagrange', help='Dirichlet enforcement method.')
+    parser.add_argument('--penalty-factor', type=float, default=1.0e4,
+                        help='Dimensionless factor multiplying E (default: 1e4).')
+    parser.add_argument('--output-root', type=Path, default=Path('.'),
+                        help='Directory receiving result folders (default: current directory).')
+    parser.add_argument('--ghost-layer', action=argparse.BooleanOptionalAction,
+                        default=with_ghost_layer,
+                        help='Use exterior ghost particles (default: true).')
+    parser.add_argument('--stabilization-gradient', choices=('implicit', 'explicit'),
+                        default='explicit',
+                        help='Gradient used by NSNI Taylor stabilization (default: explicit).')
     arguments = parser.parse_args()
     levels = arguments.levels if arguments.levels is not None else num_refinement_list
     methods = arguments.methods if arguments.methods is not None else solver_list
     nu_value = arguments.nu
+    if arguments.horizon_factor <= 0.0:
+        raise ValueError('horizon factor must be positive')
+    if arguments.penalty_factor <= 0.0:
+        raise ValueError('penalty factor must be positive')
+    output_root = arguments.output_root.resolve()
+    output_root.mkdir(parents=True, exist_ok=True)
+    penalty_parameter = arguments.penalty_factor*E
 
-    print('Sinusoidal manufactured solution (E=%g, nu=%g, dx_base=%g)'
-          % (E, nu_value, dx_base))
+    print('Sinusoidal manufactured solution '
+          '(E=%g, nu=%g, dx_base=%g, horizon/h=%g, boundary=%s, ghost=%s)'
+          % (E, nu_value, dx_base, arguments.horizon_factor,
+             arguments.boundary_enforcement, arguments.ghost_layer))
     results = {}
     for refinement in levels:
         h = dx_base/2**refinement
@@ -102,16 +156,23 @@ def main():
             if name not in methods:
                 continue
             t0 = time.time()
-            problem = build_problem(solver_class, refinement, nu_value)
+            problem = build_problem(
+                solver_class, refinement, nu_value, arguments.horizon_factor,
+                arguments.ghost_layer, arguments.stabilization_gradient)
             problem.setup_problem()
-            problem.solve()
+            if arguments.boundary_enforcement == 'penalty':
+                problem.solve_penalty(penalty_parameter)
+            elif arguments.boundary_enforcement == 'direct':
+                problem.solve_direct()
+            else:
+                problem.solve()
             l2 = problem.eval_L2_error_disp()
             rms = problem.eval_RMS_error_disp()
-            folder = '%s-uniform-mesh_%d-%s_ghost_%s_nu%s' % (
-                name, refinement, order, with_ghost_layer, nu_value)
+            folder = output_root/('%s-uniform-mesh_%d-%s_ghost_%s_nu%s' % (
+                name, refinement, order, arguments.ghost_layer, nu_value))
             if not os.path.exists(folder):
                 os.makedirs(folder)
-            problem.save_data_to_file(folder)
+            problem.save_data_to_file(str(folder))
             results.setdefault(name, []).append((h, l2))
             print('%-10s mesh_%d  h=%.5f  L2=%.6e  RMS=%.6e  (%.1fs)'
                   % (name, refinement, h, l2, rms, time.time()-t0), flush=True)
@@ -119,8 +180,40 @@ def main():
     for name, entries in results.items():
         h = np.array([entry[0] for entry in entries])
         l2 = np.array([entry[1] for entry in entries])
-        fitted_order = np.polyfit(np.log(h), np.log(l2), 1)[0]
-        print('%-10s fitted L2 convergence order: %.4f' % (name, fitted_order))
+        if len(entries) >= 2:
+            fitted_order = np.polyfit(np.log(h), np.log(l2), 1)[0]
+            print('%-10s fitted L2 convergence order: %.4f' % (name, fitted_order))
+        else:
+            print('%-10s fitted L2 convergence order: needs at least two levels'
+                  % name)
+    available_levels = set()
+    available_methods = set()
+    folder_pattern = re.compile(
+        r'^(NIRKPM|NSRKPM|NSRKPMDEV)-uniform-mesh_(\d+)-')
+    for folder in output_root.iterdir():
+        match = folder_pattern.match(folder.name) if folder.is_dir() else None
+        if match is not None:
+            available_methods.add(match.group(1))
+            available_levels.add(int(match.group(2)))
+    with (output_root/'run_parameters.json').open('w', encoding='utf-8') as stream:
+        json.dump({
+            'mesh_type': 'uniform',
+            'levels': sorted(available_levels) if available_levels else levels,
+            'methods': ([name for name in solver_list if name in available_methods]
+                        if available_methods else methods),
+            'poisson_ratio': nu_value,
+            'base_spacing': dx_base,
+            'horizon_factor': arguments.horizon_factor,
+            'ghost_layer': arguments.ghost_layer,
+            'boundary_enforcement': arguments.boundary_enforcement,
+            'stabilization_gradient': arguments.stabilization_gradient,
+            'penalty_factor': (arguments.penalty_factor
+                               if arguments.boundary_enforcement == 'penalty'
+                               else None),
+            'penalty_parameter': (penalty_parameter
+                                  if arguments.boundary_enforcement == 'penalty'
+                                  else None),
+        }, stream, indent=2)
 
 
 if __name__ == '__main__':

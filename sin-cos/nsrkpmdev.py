@@ -2,7 +2,7 @@
 
 import numpy as np
 import scipy.spatial
-from scipy.sparse import bmat, coo_matrix
+from scipy.sparse import bmat, coo_matrix, diags, eye, kron
 from scipy.sparse.linalg import spsolve
 from scipy.spatial import Voronoi
 
@@ -13,11 +13,13 @@ from nsni_pd_libs import QSsolver2D
 
 
 class NSRKPMDEV(QSsolver2D):
-    """Symmetric Galerkin RKPM with Taylor stabilization of deviatoric strain.
+    """Symmetric Galerkin RKPM with NSNI stabilization of deviatoric strain.
 
     The base nodal-integration term uses the complete plane-strain material
-    matrix.  Taylor terms contain only ``C_dev`` so the stabilization does not
-    add artificial volumetric stiffness.
+    matrix.  Stabilization terms contain only ``C_dev`` so they do not add
+    artificial volumetric stiffness.  The exact RKPM Hessian is used by
+    default; the two-stage implicit-gradient form remains available through
+    ``Gradient_mode='implicit'`` for controlled comparisons.
     """
 
     def __init__(self, square_length_x_negative, square_length_x_positive,
@@ -31,7 +33,8 @@ class NSRKPMDEV(QSsolver2D):
                  List_of_coordinates_for_bc=np.array([]),
                  Convergence_criterion=1e-8, Max_solver_iterations=1,
                  order_of_accuracy=1, Steps_btw_jacobian_eval=1,
-                 Use_linearized_model=True, Stabilization_scale=1.0):
+                 Use_linearized_model=True, Stabilization_scale=1.0,
+                 Gradient_mode='explicit', Kernel_geometry='radial'):
         super().__init__(
             square_length_x_negative, square_length_x_positive,
             square_length_y_negative, square_length_y_positive,
@@ -47,8 +50,15 @@ class NSRKPMDEV(QSsolver2D):
             raise ValueError('NSRKPMDEV supports linear or quadratic RKPM bases.')
         if Stabilization_scale < 0:
             raise ValueError('Stabilization_scale must be non-negative.')
+        if Gradient_mode not in ('implicit', 'explicit'):
+            raise ValueError("Gradient_mode must be 'implicit' or 'explicit'.")
+        if Kernel_geometry not in ('radial', 'tensor-product'):
+            raise ValueError(
+                "Kernel_geometry must be 'radial' or 'tensor-product'.")
         self.N_order = order_of_accuracy
         self.stabilization_scale = Stabilization_scale
+        self.gradient_mode = Gradient_mode
+        self.kernel_geometry = Kernel_geometry
 
     @staticmethod
     def _monomial_exponents(order):
@@ -83,25 +93,55 @@ class NSRKPMDEV(QSsolver2D):
                 ddp[:, column, 1, 0] = mixed
         return p, dp, ddp
 
+    @staticmethod
+    def _cubic_bspline_1d(z):
+        """Return cubic B-spline value and its first two z derivatives."""
+        weight = np.zeros_like(z)
+        derivative = np.zeros_like(z)
+        second_derivative = np.zeros_like(z)
+        first_piece = (z >= 0) & (z <= 0.5)
+        second_piece = (z > 0.5) & (z <= 1.0 + 1e-12)
+        weight[first_piece] = 2/3 - 4*z[first_piece]**2 + 4*z[first_piece]**3
+        derivative[first_piece] = -8*z[first_piece] + 12*z[first_piece]**2
+        second_derivative[first_piece] = -8 + 24*z[first_piece]
+        weight[second_piece] = (4/3 - 4*z[second_piece]
+                                + 4*z[second_piece]**2
+                                - 4/3*z[second_piece]**3)
+        derivative[second_piece] = (-4 + 8*z[second_piece]
+                                    - 4*z[second_piece]**2)
+        second_derivative[second_piece] = 8 - 8*z[second_piece]
+        return weight, derivative, second_derivative
+
+    def _tensor_product_kernel_with_derivatives(self, relative_position):
+        """Axis-aligned tensor-product cubic B-spline and exact derivatives."""
+        support = self.horizon
+        z = np.abs(relative_position)/support
+        wx, dwx_z, ddwx_z = self._cubic_bspline_1d(z[:, 0])
+        wy, dwy_z, ddwy_z = self._cubic_bspline_1d(z[:, 1])
+        dwx = -np.sign(relative_position[:, 0])*dwx_z/support
+        dwy = -np.sign(relative_position[:, 1])*dwy_z/support
+        ddwx = ddwx_z/support**2
+        ddwy = ddwy_z/support**2
+        weight = wx*wy
+        gradient = np.column_stack((dwx*wy, wx*dwy))
+        hessian = np.zeros((relative_position.shape[0], self.nDim, self.nDim))
+        hessian[:, 0, 0] = ddwx*wy
+        hessian[:, 1, 1] = wx*ddwy
+        hessian[:, 0, 1] = dwx*dwy
+        hessian[:, 1, 0] = hessian[:, 0, 1]
+        return weight, gradient, hessian
+
     def _kernel_with_derivatives(self, relative_position):
         """Cubic B-spline kernel and exact first/second derivatives."""
         if self.influence_function != 'B-spline':
             raise ValueError('NSRKPMDEV currently supports the B-spline kernel only.')
+        if self.kernel_geometry == 'tensor-product':
+            return self._tensor_product_kernel_with_derivatives(
+                relative_position)
         support = self.horizon
         radius = np.linalg.norm(relative_position, axis=1)
         z = radius/support
-        weight = np.zeros_like(radius)
-        derivative_z = np.zeros_like(radius)
-        second_derivative_z = np.zeros_like(radius)
-        first_piece = (z >= 0) & (z <= 0.5)
-        second_piece = (z > 0.5) & (z <= 1.0 + 1e-12)
-        weight[first_piece] = 2/3 - 4*z[first_piece]**2 + 4*z[first_piece]**3
-        derivative_z[first_piece] = -8*z[first_piece] + 12*z[first_piece]**2
-        second_derivative_z[first_piece] = -8 + 24*z[first_piece]
-        weight[second_piece] = (4/3 - 4*z[second_piece] + 4*z[second_piece]**2
-                                - 4/3*z[second_piece]**3)
-        derivative_z[second_piece] = -4 + 8*z[second_piece] - 4*z[second_piece]**2
-        second_derivative_z[second_piece] = 8 - 8*z[second_piece]
+        weight, derivative_z, second_derivative_z = self._cubic_bspline_1d(z)
 
         gradient = np.zeros((radius.size, self.nDim))
         hessian = np.zeros((radius.size, self.nDim, self.nDim))
@@ -197,7 +237,14 @@ class NSRKPMDEV(QSsolver2D):
                     + dweight[:, b]*(p @ row_derivative[a] + dp[:, :, a] @ row)
                     + dweight[:, a]*(p @ row_derivative[b] + dp[:, :, b] @ row)
                     + ddweight[:, a, b]*row_p)
-        return shape, gradient, hessian, condition_number
+        implicit_gradient = np.zeros((support_indices.size, self.nDim))
+        for direction, exponent in enumerate(((1, 0), (0, 1))):
+            derivative_selector = np.zeros(basis_size)
+            derivative_selector[self.rkpm_exponents.index(exponent)] = 1.0
+            implicit_row = derivative_selector @ moment_inverse
+            implicit_gradient[:, direction] = (
+                particle_volume*weight*(p @ implicit_row))
+        return shape, gradient, hessian, implicit_gradient, condition_number
 
     def compute_rkpm_shape_functions(self):
         """Generate standard RKPM shapes at every particle location."""
@@ -207,33 +254,67 @@ class NSRKPMDEV(QSsolver2D):
         self.rkpm_shape = []
         self.rkpm_gradient = []
         self.rkpm_hessian = []
+        self.rkpm_implicit_gradient = []
         self.rkpm_moment_condition = np.zeros(self.num_nodes)
         partition_error = 0.0
         linear_error = 0.0
         gradient_error = 0.0
+        implicit_gradient_error = 0.0
+        implicit_constant_gradient_error = 0.0
+        constant_hessian_error = 0.0
+        linear_hessian_error = 0.0
+        hessian_symmetry_error = 0.0
         identity = np.eye(self.nDim)
+        query_radius = self.horizon
+        if self.kernel_geometry == 'tensor-product':
+            query_radius *= np.sqrt(self.nDim)
         for node, evaluation_point in enumerate(self.nodes):
             support_indices = np.asarray(
-                tree.query_ball_point(evaluation_point, self.horizon*(1+1e-12)),
+                tree.query_ball_point(evaluation_point, query_radius*(1+1e-12)),
                 dtype=int)
             relative_position = self.nodes[support_indices] - evaluation_point
             kernel = self._kernel_with_derivatives(relative_position)[0]
             support_indices = support_indices[kernel > 1e-14]
-            shape, gradient, hessian, condition_number = self._rkpm_shape_at(
-                evaluation_point, support_indices)
+            shape, gradient, hessian, implicit_gradient, condition_number = (
+                self._rkpm_shape_at(evaluation_point, support_indices))
             self.rkpm_supports.append(support_indices)
             self.rkpm_shape.append(shape)
             self.rkpm_gradient.append(gradient)
             self.rkpm_hessian.append(hessian)
+            self.rkpm_implicit_gradient.append(implicit_gradient)
             self.rkpm_moment_condition[node] = condition_number
             partition_error = max(partition_error, abs(np.sum(shape)-1.0))
             reproduced_position = shape @ self.nodes[support_indices]
             linear_error = max(linear_error, np.max(np.abs(reproduced_position-evaluation_point)))
             reproduced_gradient = self.nodes[support_indices].T @ gradient
             gradient_error = max(gradient_error, np.max(np.abs(reproduced_gradient-identity)))
+            reproduced_implicit_gradient = (
+                self.nodes[support_indices].T @ implicit_gradient)
+            implicit_gradient_error = max(
+                implicit_gradient_error,
+                np.max(np.abs(reproduced_implicit_gradient-identity)))
+            implicit_constant_gradient_error = max(
+                implicit_constant_gradient_error,
+                np.max(np.abs(np.sum(implicit_gradient, axis=0))))
+            constant_hessian_error = max(
+                constant_hessian_error,
+                np.max(np.abs(np.sum(hessian, axis=0))))
+            reproduced_linear_hessian = np.einsum(
+                'ia,ijk->ajk', self.nodes[support_indices], hessian)
+            linear_hessian_error = max(
+                linear_hessian_error,
+                np.max(np.abs(reproduced_linear_hessian)))
+            hessian_symmetry_error = max(
+                hessian_symmetry_error,
+                np.max(np.abs(hessian-hessian.transpose(0, 2, 1))))
         self.rkpm_partition_error = partition_error
         self.rkpm_linear_reproduction_error = linear_error
         self.rkpm_gradient_reproduction_error = gradient_error
+        self.rkpm_implicit_gradient_reproduction_error = implicit_gradient_error
+        self.rkpm_implicit_constant_gradient_error = implicit_constant_gradient_error
+        self.rkpm_constant_hessian_reproduction_error = constant_hessian_error
+        self.rkpm_linear_hessian_reproduction_error = linear_hessian_error
+        self.rkpm_hessian_symmetry_error = hessian_symmetry_error
 
     @staticmethod
     def _clip_polygon_to_box(polygon, xmin, xmax, ymin, ymax):
@@ -344,8 +425,82 @@ class NSRKPMDEV(QSsolver2D):
             B_gradient[direction, 2, 1::2] = hessian[:, 0, direction]
         return B, B_gradient
 
+    def _stabilization_material_matrix(self):
+        """Return the constitutive matrix used only by the Taylor terms."""
+        return self.C_DEV_VOIGT
+
+    def _global_strain_displacement_matrix(self):
+        """Return the direct RKPM strain operator at every particle."""
+        rows, columns, values = [], [], []
+        for node, support in enumerate(self.rkpm_supports):
+            gradient = self.rkpm_gradient[node]
+            gx = gradient[:, 0]
+            gy = gradient[:, 1]
+            rows.extend(np.full(support.size, 3*node, dtype=int))
+            columns.extend(2*support)
+            values.extend(gx)
+            rows.extend(np.full(support.size, 3*node+1, dtype=int))
+            columns.extend(2*support+1)
+            values.extend(gy)
+            rows.extend(np.full(support.size, 3*node+2, dtype=int))
+            columns.extend(2*support)
+            values.extend(gy)
+            rows.extend(np.full(support.size, 3*node+2, dtype=int))
+            columns.extend(2*support+1)
+            values.extend(gx)
+        return coo_matrix(
+            (values, (rows, columns)),
+            shape=(3*self.num_nodes, 2*self.num_nodes)).tocsr()
+
+    def _global_implicit_gradient_matrix(self, direction):
+        """Return the diffuse/implicit RKPM derivative operator."""
+        rows, columns, values = [], [], []
+        for node, support in enumerate(self.rkpm_supports):
+            rows.extend(np.full(support.size, node, dtype=int))
+            columns.extend(support)
+            values.extend(self.rkpm_implicit_gradient[node][:, direction])
+        return coo_matrix(
+            (values, (rows, columns)),
+            shape=(self.num_nodes, self.num_nodes)).tocsr()
+
+    def _implicit_stabilization_stiffness(self, material):
+        """Assemble NSNI Taylor terms with two-stage implicit gradients.
+
+        The implicit operator first evaluates ``u_,a`` at all particles.  The
+        ordinary RKPM strain operator is then applied to that nodal derivative
+        field, giving ``epsilon(hat(u_,a)) = B H_a u``.  This is the standard
+        implicit-gradient construction and does not differentiate the kernel
+        or the moment-matrix inverse a second time.
+        """
+        size = self.num_nodes*self.nDim
+        strain_operator = self._global_strain_displacement_matrix()
+        component_identity = eye(self.nDim, format='csr')
+        implicit_strain_gradient = []
+        for direction in range(self.nDim):
+            scalar_gradient = self._global_implicit_gradient_matrix(direction)
+            vector_gradient = kron(
+                scalar_gradient, component_identity, format='csr')
+            implicit_strain_gradient.append(strain_operator @ vector_gradient)
+
+        stabilization = coo_matrix((size, size)).tocsr()
+        volume = self.integration_volume
+        material_sparse = coo_matrix(material)
+        for a in range(self.nDim):
+            # Standard NSNI uses only M_Lx and M_Ly, the diagonal second
+            # moments of the nodal domain about particle L (Eq. 64).  It does
+            # not retain the first-moment cross terms used by the older
+            # explicit full Taylor expansion.
+            second_weight = volume*self.integration_second_moment[:, a, a]
+            second_material = kron(
+                diags(second_weight), material_sparse, format='csr')
+            stabilization = stabilization + (
+                implicit_strain_gradient[a].T
+                @ second_material
+                @ implicit_strain_gradient[a])
+        return stabilization.tocsr()
+
     def assemble_system(self):
-        """Assemble full DNI plus deviatoric-only Taylor stabilization."""
+        """Assemble full DNI plus deviatoric-only NSNI stabilization."""
         E = self.young_modulus
         nu = self.poisson_ratio
         shear = E/(2*(1+nu))
@@ -358,6 +513,7 @@ class NSRKPMDEV(QSsolver2D):
         volumetric_direction = np.array([1.0, 1.0, 0.0])
         self.C_VOL_VOIGT = bulk*np.outer(volumetric_direction, volumetric_direction)
         self.C_DEV_VOIGT = self.C_MAT_VOIGT-self.C_VOL_VOIGT
+        stabilization_material = self._stabilization_material_matrix()
 
         rows, columns, values = [], [], []
         external_force = np.zeros(self.num_nodes*self.nDim)
@@ -367,19 +523,20 @@ class NSRKPMDEV(QSsolver2D):
             gradient = self.rkpm_gradient[node]
             hessian = self.rkpm_hessian[node]
             volume = self.integration_volume[node]
-            first_moment = self.integration_first_moment[node]
-            second_moment = self.integration_second_moment[node]
             B, B_gradient = self._strain_displacement_matrices(gradient, hessian)
             local_stiffness = volume*(B.T @ self.C_MAT_VOIGT @ B)
-            stabilization = np.zeros_like(local_stiffness)
-            for a in range(self.nDim):
-                stabilization += first_moment[a]*(
-                    B_gradient[a].T @ self.C_DEV_VOIGT @ B
-                    + B.T @ self.C_DEV_VOIGT @ B_gradient[a])
-                for b in range(self.nDim):
-                    stabilization += second_moment[a, b]*(
-                        B_gradient[a].T @ self.C_DEV_VOIGT @ B_gradient[b])
-            local_stiffness += self.stabilization_scale*volume*stabilization
+            if self.gradient_mode == 'explicit':
+                first_moment = self.integration_first_moment[node]
+                second_moment = self.integration_second_moment[node]
+                stabilization = np.zeros_like(local_stiffness)
+                for a in range(self.nDim):
+                    stabilization += first_moment[a]*(
+                        B_gradient[a].T @ stabilization_material @ B
+                        + B.T @ stabilization_material @ B_gradient[a])
+                    for b in range(self.nDim):
+                        stabilization += second_moment[a, b]*(
+                            B_gradient[a].T @ stabilization_material @ B_gradient[b])
+                local_stiffness += self.stabilization_scale*volume*stabilization
 
             local_dofs = np.empty(2*support.size, dtype=int)
             local_dofs[0::2] = 2*support
@@ -394,6 +551,9 @@ class NSRKPMDEV(QSsolver2D):
         size = self.num_nodes*self.nDim
         self.stiffness = coo_matrix(
             (values, (rows, columns)), shape=(size, size)).tocsr()
+        if self.gradient_mode == 'implicit' and self.stabilization_scale > 0.0:
+            self.stiffness = self.stiffness + self.stabilization_scale*(
+                self._implicit_stabilization_stiffness(stabilization_material))
         self.stiffness = 0.5*(self.stiffness+self.stiffness.T)
         self.external_force = external_force
 
@@ -412,6 +572,16 @@ class NSRKPMDEV(QSsolver2D):
         print('RKPM partition error: %e' % self.rkpm_partition_error)
         print('RKPM linear reproduction error: %e' % self.rkpm_linear_reproduction_error)
         print('RKPM gradient reproduction error: %e' % self.rkpm_gradient_reproduction_error)
+        print('RKPM implicit-gradient reproduction error: %e'
+              % self.rkpm_implicit_gradient_reproduction_error)
+        print('RKPM constant Hessian reproduction error: %e'
+              % self.rkpm_constant_hessian_reproduction_error)
+        print('RKPM linear Hessian reproduction error: %e'
+              % self.rkpm_linear_hessian_reproduction_error)
+        print('RKPM Hessian symmetry error: %e'
+              % self.rkpm_hessian_symmetry_error)
+        print('Taylor stabilization gradient mode: %s' % self.gradient_mode)
+        print('RKPM kernel geometry: %s' % self.kernel_geometry)
         print('Maximum RKPM moment condition number: %e' % np.max(self.rkpm_moment_condition))
 
     def solve(self):
@@ -477,14 +647,122 @@ class NSRKPMDEV(QSsolver2D):
             self.residual_norm, self.relative_residual_norm))
         self.evaluate_rkpm_solution()
 
+    def solve_penalty(self, penalty_parameter):
+        """Solve with reconstructed Dirichlet data enforced by a penalty.
+
+        Ghost coefficients are eliminated exactly, as in :meth:`solve`, while
+        the physical-boundary constraints ``C d = g`` contribute
+        ``alpha C.T C`` and ``alpha C.T g`` to the reduced linear system.
+        """
+        penalty_parameter = float(penalty_parameter)
+        if not np.isfinite(penalty_parameter) or penalty_parameter <= 0.0:
+            raise ValueError('penalty_parameter must be positive and finite.')
+
+        all_dofs = np.arange(self.num_nodes*self.nDim)
+        ghost_nodes = np.where(~self.integration_node_flag)[0]
+        fixed = np.empty(2*ghost_nodes.size, dtype=int)
+        fixed[0::2] = 2*ghost_nodes
+        fixed[1::2] = 2*ghost_nodes+1
+        free = np.setdiff1d(all_dofs, fixed, assume_unique=True)
+        prescribed = self.disp_ex.ravel()[fixed]
+
+        rows, columns, values, right_hand_side = [], [], [], []
+        row = 0
+        for node in self.integration_node_ind:
+            support = self.rkpm_supports[node]
+            shape = self.rkpm_shape[node]
+            for component in range(self.nDim):
+                if self.essential_bc_flag[node, component]:
+                    rows.extend(np.full(support.size, row, dtype=int))
+                    columns.extend(2*support+component)
+                    values.extend(shape)
+                    right_hand_side.append(self.disp_ex[node, component])
+                    row += 1
+        constraint = coo_matrix(
+            (values, (rows, columns)),
+            shape=(row, self.num_nodes*self.nDim)).tocsr()
+        constraint_rhs = np.asarray(right_hand_side)
+
+        stiffness_free = self.stiffness[free][:, free]
+        force_rhs = self.external_force[free]-self.stiffness[free][:, fixed] @ prescribed
+        constraint_free = constraint[:, free]
+        constrained_rhs = constraint_rhs-constraint[:, fixed] @ prescribed
+        penalty_stiffness = penalty_parameter*(constraint_free.T @ constraint_free)
+        penalty_force = penalty_parameter*(constraint_free.T @ constrained_rhs)
+        reduced_matrix = stiffness_free+penalty_stiffness
+        reduced_rhs = force_rhs+penalty_force
+        free_solution = spsolve(reduced_matrix, reduced_rhs)
+
+        coefficient_vector = np.zeros(self.num_nodes*self.nDim)
+        coefficient_vector[fixed] = prescribed
+        coefficient_vector[free] = free_solution
+        self.disp = coefficient_vector.reshape(self.num_nodes, self.nDim)
+        self.disp_coeff = self.disp.copy()
+        constraint_residual = constraint @ coefficient_vector-constraint_rhs
+        equilibrium_residual = (
+            self.stiffness @ coefficient_vector-self.external_force
+            + penalty_parameter*(constraint.T @ constraint_residual))
+        self.residual_norm = np.linalg.norm(equilibrium_residual[free])
+        self.relative_residual_norm = self.residual_norm/max(
+            np.linalg.norm(reduced_rhs), 1.0)
+        self.penalty_constraint_error = np.max(np.abs(constraint_residual))
+        self.penalty_parameter = penalty_parameter
+        self.boundary_multipliers = np.zeros(0)
+        print('Penalty constraint max error: %e' % self.penalty_constraint_error)
+        print('Residual after solve: %e (relative %e)' % (
+            self.residual_norm, self.relative_residual_norm))
+        self.evaluate_rkpm_solution()
+
+    def solve_direct(self):
+        """Solve after directly fixing essential-boundary coefficients.
+
+        This is coefficient-wise Dirichlet elimination.  Because RKPM shape
+        functions are generally non-interpolatory, the reconstructed boundary
+        displacement is reported separately and need not equal the prescribed
+        coefficient value exactly.
+        """
+        all_dofs = np.arange(self.num_nodes*self.nDim)
+        ghost_nodes = np.where(~self.integration_node_flag)[0]
+        ghost_dofs = np.empty(self.nDim*ghost_nodes.size, dtype=int)
+        for component in range(self.nDim):
+            ghost_dofs[component::self.nDim] = self.nDim*ghost_nodes+component
+        essential_dofs = np.flatnonzero(self.essential_bc_flag.ravel())
+        fixed = np.union1d(ghost_dofs, essential_dofs)
+        free = np.setdiff1d(all_dofs, fixed, assume_unique=True)
+        prescribed = self.disp_ex.ravel()[fixed]
+
+        force_rhs = self.external_force[free]-self.stiffness[free][:, fixed] @ prescribed
+        free_solution = spsolve(self.stiffness[free][:, free], force_rhs)
+        coefficient_vector = np.zeros(self.num_nodes*self.nDim)
+        coefficient_vector[fixed] = prescribed
+        coefficient_vector[free] = free_solution
+        self.disp = coefficient_vector.reshape(self.num_nodes, self.nDim)
+        self.disp_coeff = self.disp.copy()
+        equilibrium_residual = self.stiffness @ coefficient_vector-self.external_force
+        self.residual_norm = np.linalg.norm(equilibrium_residual[free])
+        self.relative_residual_norm = self.residual_norm/max(
+            np.linalg.norm(force_rhs), 1.0)
+        self.boundary_multipliers = np.zeros(0)
+        self.evaluate_rkpm_solution()
+        physical_boundary = self.integration_node_flag[:, None] & self.essential_bc_flag
+        self.direct_boundary_reconstruction_error = np.max(np.abs(
+            self.disp_eval[physical_boundary]-self.disp_ex[physical_boundary]))
+        print('Direct boundary reconstruction max error: %e'
+              % self.direct_boundary_reconstruction_error)
+        print('Residual after solve: %e (relative %e)' % (
+            self.residual_norm, self.relative_residual_norm))
+
     def evaluate_rkpm_solution(self):
         self.disp_eval = np.zeros_like(self.disp)
+        self.disp_gradient_eval = np.zeros(
+            (self.num_nodes, self.nDim, self.nDim))
         self.stress = np.zeros((self.num_nodes, self.nDim, self.nDim))
         for node in range(self.num_nodes):
             support = self.rkpm_supports[node]
             coefficients = self.disp_coeff[support]
             self.disp_eval[node] = self.rkpm_shape[node] @ coefficients
             displacement_gradient = coefficients.T @ self.rkpm_gradient[node]
+            self.disp_gradient_eval[node] = displacement_gradient
             strain = np.array([
                 displacement_gradient[0, 0],
                 displacement_gradient[1, 1],
@@ -506,6 +784,15 @@ class NSRKPMDEV(QSsolver2D):
             'partition_error': self.rkpm_partition_error,
             'linear_reproduction_error': self.rkpm_linear_reproduction_error,
             'gradient_reproduction_error': self.rkpm_gradient_reproduction_error,
+            'implicit_gradient_reproduction_error': (
+                self.rkpm_implicit_gradient_reproduction_error),
+            'implicit_constant_gradient_error': (
+                self.rkpm_implicit_constant_gradient_error),
+            'constant_hessian_reproduction_error': (
+                self.rkpm_constant_hessian_reproduction_error),
+            'linear_hessian_reproduction_error': (
+                self.rkpm_linear_hessian_reproduction_error),
+            'hessian_symmetry_error': self.rkpm_hessian_symmetry_error,
             'max_moment_condition': np.max(self.rkpm_moment_condition),
         }
 
@@ -513,8 +800,15 @@ class NSRKPMDEV(QSsolver2D):
         indices = self.integration_node_ind
         error = self.disp_ex[indices]-self.disp_eval[indices]
         volume = self.integration_volume[indices]
-        self.L2_err_disp = np.sqrt(np.sum(np.sum(error*error, axis=1)*volume))
-        self.write('L2-error in disp = %e\n' % self.L2_err_disp)
+        self.L2_err_disp_absolute = np.sqrt(
+            np.sum(np.sum(error*error, axis=1)*volume))
+        self.L2_exact_disp = np.sqrt(
+            np.sum(np.sum(self.disp_ex[indices]**2, axis=1)*volume))
+        if not np.isfinite(self.L2_exact_disp) or self.L2_exact_disp <= 0.0:
+            raise ValueError('The exact displacement L2 norm must be positive and finite.')
+        self.L2_err_disp = self.L2_err_disp_absolute/self.L2_exact_disp
+        self.write('Absolute L2-error in disp = %e\n' % self.L2_err_disp_absolute)
+        self.write('Relative L2-error in disp = %e\n' % self.L2_err_disp)
         return self.L2_err_disp
 
     def eval_RMS_error_disp(self):
@@ -523,6 +817,65 @@ class NSRKPMDEV(QSsolver2D):
         self.RMS_err_disp = np.sqrt(np.mean(error*error))
         self.write('RMS-error in disp = %e\n' % self.RMS_err_disp)
         return self.RMS_err_disp
+
+    def eval_H1_error_disp(self):
+        """Return the relative gradient-only H1 seminorm error.
+
+        The full tensor-gradient error is integrated with the clipped Voronoi
+        nodal-cell volumes used by assembly.  The former full H1 norm,
+        containing both displacement and gradient terms, is retained as
+        ``H1_full_err_disp`` for diagnostics.
+        """
+        if not hasattr(self, 'disp_gradient_ex'):
+            raise ValueError(
+                'Exact displacement gradients are unavailable for this problem.')
+        indices = self.integration_node_ind
+        volume = self.integration_volume[indices]
+        displacement_error = self.disp_ex[indices]-self.disp_eval[indices]
+        gradient_error = (
+            self.disp_gradient_ex[indices]-self.disp_gradient_eval[indices])
+
+        displacement_error_squared = np.sum(
+            displacement_error*displacement_error, axis=1)
+        exact_displacement_squared = np.sum(
+            self.disp_ex[indices]*self.disp_ex[indices], axis=1)
+        gradient_error_squared = np.sum(
+            gradient_error*gradient_error, axis=(1, 2))
+        exact_gradient_squared = np.sum(
+            self.disp_gradient_ex[indices]*self.disp_gradient_ex[indices],
+            axis=(1, 2))
+
+        gradient_error_absolute = np.sqrt(
+            np.sum(gradient_error_squared*volume))
+        exact_gradient_norm = np.sqrt(
+            np.sum(exact_gradient_squared*volume))
+        self.H1_full_err_disp_absolute = np.sqrt(np.sum(
+            (displacement_error_squared+gradient_error_squared)*volume))
+        self.H1_full_exact_disp = np.sqrt(np.sum(
+            (exact_displacement_squared+exact_gradient_squared)*volume))
+        if (not np.isfinite(exact_gradient_norm)
+                or exact_gradient_norm <= 0.0):
+            raise ValueError(
+                'The exact displacement H1 seminorm must be positive and finite.')
+        if (not np.isfinite(self.H1_full_exact_disp)
+                or self.H1_full_exact_disp <= 0.0):
+            raise ValueError(
+                'The exact displacement full H1 norm must be positive and finite.')
+
+        self.H1_err_disp_absolute = gradient_error_absolute
+        self.H1_exact_disp = exact_gradient_norm
+        self.H1_err_disp = gradient_error_absolute/exact_gradient_norm
+        # Backward-compatible explicit seminorm attributes.
+        self.H1_seminorm_err_disp_absolute = self.H1_err_disp_absolute
+        self.H1_exact_seminorm_disp = self.H1_exact_disp
+        self.H1_seminorm_err_disp = self.H1_err_disp
+        self.H1_full_err_disp = (
+            self.H1_full_err_disp_absolute/self.H1_full_exact_disp)
+        self.write('Relative gradient-only H1-error in disp = %e\n'
+                   % self.H1_err_disp)
+        self.write('Relative full H1-error in disp = %e\n'
+                   % self.H1_full_err_disp)
+        return self.H1_err_disp
 
     def save_data_to_file(self, folder_name):
         np.savetxt(folder_name+'/disp.txt', self.disp_eval)
@@ -539,10 +892,43 @@ class NSRKPMDEV(QSsolver2D):
         np.savetxt(folder_name+'/pressure.txt', -mean_stress)
         l2_error = self.eval_L2_error_disp()
         rms_error = self.eval_RMS_error_disp()
+        h1_error = self.eval_H1_error_disp() if hasattr(
+            self, 'disp_gradient_ex') else None
         with open(folder_name+'/L2_error_disp.txt', 'w') as output:
             output.write(str(l2_error))
+        with open(folder_name+'/L2_error_disp_absolute.txt', 'w') as output:
+            output.write(str(self.L2_err_disp_absolute))
+        with open(folder_name+'/L2_exact_disp.txt', 'w') as output:
+            output.write(str(self.L2_exact_disp))
         with open(folder_name+'/RMS_error_disp.txt', 'w') as output:
             output.write(str(rms_error))
+        if h1_error is not None:
+            np.savetxt(
+                folder_name+'/disp_gradient.txt',
+                self.disp_gradient_eval.reshape(self.num_nodes, -1))
+            np.savetxt(
+                folder_name+'/exact_gradient.txt',
+                self.disp_gradient_ex.reshape(self.num_nodes, -1))
+            with open(folder_name+'/H1_error_disp.txt', 'w') as output:
+                output.write(str(h1_error))
+            with open(folder_name+'/H1_error_disp_absolute.txt', 'w') as output:
+                output.write(str(self.H1_err_disp_absolute))
+            with open(folder_name+'/H1_exact_disp.txt', 'w') as output:
+                output.write(str(self.H1_exact_disp))
+            with open(folder_name+'/H1_full_error_disp.txt', 'w') as output:
+                output.write(str(self.H1_full_err_disp))
+            with open(folder_name+'/H1_full_error_disp_absolute.txt',
+                      'w') as output:
+                output.write(str(self.H1_full_err_disp_absolute))
+            with open(folder_name+'/H1_full_exact_disp.txt', 'w') as output:
+                output.write(str(self.H1_full_exact_disp))
+            with open(folder_name+'/H1_seminorm_error_disp.txt', 'w') as output:
+                output.write(str(self.H1_seminorm_err_disp))
+            with open(folder_name+'/H1_seminorm_error_disp_absolute.txt',
+                      'w') as output:
+                output.write(str(self.H1_seminorm_err_disp_absolute))
+            with open(folder_name+'/H1_exact_seminorm_disp.txt', 'w') as output:
+                output.write(str(self.H1_exact_seminorm_disp))
         with open(folder_name+'/RKPM_diagnostics.txt', 'w') as output:
             for key, value in self.shape_function_diagnostics().items():
                 output.write('%s = %.16e\n' % (key, value))

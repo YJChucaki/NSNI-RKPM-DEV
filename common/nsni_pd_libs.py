@@ -6,7 +6,8 @@ Voronoi volumes, neighbour lists and boundary conditions and solves
 linearized elasticity -- together with several derived peridynamic (PD)
 variants (``PD``, ``NSCPD``, ``BAPD``, ``BAPDSYM``, ``NSCPDDEV``).
 
-The modern RKPM solvers (``NIRKPM``, ``NSRKPM``, ``NSRKPMDEV``) live in
+The modern RKPM solvers (``NIRKPM``, ``NSRKPM``, ``NSRKPMDEV``,
+``NSRKPMstab``) live in
 ``sin-cos/`` and are imported lazily through the module-level ``__getattr__``
 at the bottom of this file, which avoids a circular import while keeping the
 ``import nsni_pd_libs as ns`` idiom used by every example script.
@@ -23,6 +24,11 @@ the 2-D sinusoidal displacement field
 
 and the Timoshenko cantilever field, with body forces obtained from the
 equilibrium ``div(P) + b = 0``.
+
+The ``complete-quadratic`` and ``complete-cubic`` manufactured fields use a
+complete polynomial basis independently for both displacement components.
+Their body forces are evaluated analytically from the plane-strain Navier
+equations.
 """
 
 import numpy as np
@@ -817,6 +823,77 @@ class QSsolver2D:
             stress_transpose_div = second_PK_stress_div
             
             self.body_force = - stress_transpose_div
+
+        elif self.exact_problem_info[0] in (
+                'complete-quadratic', 'complete-cubic'):
+            # Complete polynomial manufactured displacement fields.  The
+            # exponent pairs define the coefficient order and let the same
+            # implementation evaluate exact first and second derivatives.
+            if self.exact_problem_info[0] == 'complete-quadratic':
+                exponents = np.array([
+                    [0, 0], [1, 0], [0, 1],
+                    [2, 0], [1, 1], [0, 2]], dtype=int)
+            else:
+                exponents = np.array([
+                    [0, 0], [1, 0], [0, 1],
+                    [2, 0], [1, 1], [0, 2],
+                    [3, 0], [2, 1], [1, 2], [0, 3]], dtype=int)
+            coefficients = np.asarray(self.exact_problem_info[1], dtype=float)
+            expected_shape = (self.nDim, exponents.shape[0])
+            if coefficients.shape != expected_shape:
+                raise ValueError(
+                    '%s coefficients must have shape %s' % (
+                        self.exact_problem_info[0], expected_shape))
+
+            x = self.ref_pos[:, 0]
+            y = self.ref_pos[:, 1]
+
+            def evaluate_monomial_derivative(x_order, y_order):
+                values = np.zeros((self.num_nodes, exponents.shape[0]))
+                for term, (x_power, y_power) in enumerate(exponents):
+                    if x_power < x_order or y_power < y_order:
+                        continue
+                    factor = 1
+                    for offset in range(x_order):
+                        factor *= x_power-offset
+                    for offset in range(y_order):
+                        factor *= y_power-offset
+                    values[:, term] = (
+                        factor*x**(x_power-x_order)*y**(y_power-y_order))
+                return values @ coefficients.T
+
+            self.disp_ex = evaluate_monomial_derivative(0, 0)
+
+            displacement_gradient = np.empty(
+                (self.num_nodes, self.nDim, self.nDim))
+            displacement_gradient[:, :, 0] = (
+                evaluate_monomial_derivative(1, 0))
+            displacement_gradient[:, :, 1] = (
+                evaluate_monomial_derivative(0, 1))
+            self.disp_gradient_ex = displacement_gradient
+            strain = 0.5*(
+                displacement_gradient
+                + displacement_gradient.transpose(0, 2, 1))
+
+            shear_modulus = self.shear_modulus
+            lame_first = self.bulk_modulus-2.0*shear_modulus/3.0
+            strain_trace = np.trace(strain, axis1=1, axis2=2)
+            self.stress_ex = (
+                2.0*shear_modulus*strain
+                + lame_first*strain_trace[:, None, None]*np.eye(self.nDim))
+
+            second_xx = evaluate_monomial_derivative(2, 0)
+            second_xy = evaluate_monomial_derivative(1, 1)
+            second_yy = evaluate_monomial_derivative(0, 2)
+            self.body_force = np.empty((self.num_nodes, self.nDim))
+            self.body_force[:, 0] = -(
+                (lame_first+2.0*shear_modulus)*second_xx[:, 0]
+                + shear_modulus*second_yy[:, 0]
+                + (lame_first+shear_modulus)*second_xy[:, 1])
+            self.body_force[:, 1] = -(
+                shear_modulus*second_xx[:, 1]
+                + (lame_first+2.0*shear_modulus)*second_yy[:, 1]
+                + (lame_first+shear_modulus)*second_xy[:, 0])
             
         if self.exact_problem_info[0] == 'driven-cavity':
             # Quasi-static solid-mechanics analogue of the driven-cavity
@@ -3252,7 +3329,7 @@ def plot_disp_from_data(base_name, nn, k, figname, scale=1, figsize=(9,9), marke
 
 def __getattr__(name):
     """Load optional solver implementations without a circular import."""
-    if name in ('NSRKPMDEV', 'NIRKPM', 'NSRKPM'):
+    if name in ('NSRKPMDEV', 'NIRKPM', 'NSRKPM', 'NSRKPMstab'):
         from pathlib import Path
         solver_dir = str(Path(__file__).resolve().parent.parent/"sin-cos")
         if solver_dir not in sys.path:
@@ -3263,6 +3340,9 @@ def __getattr__(name):
         if name == 'NIRKPM':
             from nirkpm import NIRKPM
             return NIRKPM
+        if name == 'NSRKPMstab':
+            from nsrkpmstab import NSRKPMstab
+            return NSRKPMstab
         from nsrkpm import NSRKPM
         return NSRKPM
     raise AttributeError("module %r has no attribute %r" % (__name__, name))

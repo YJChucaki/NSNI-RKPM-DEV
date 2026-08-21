@@ -131,7 +131,7 @@ def plot_convergence(root: Path, nu: float, quantity: str) -> None:
     ax.set_title(f"sin-cos {quantity} error, "
                  r"$\nu$" + f"={nu} (no ghost, LM boundary)")
     ax.set_xlabel(r"Particle spacing $h$")
-    ylabel = ("Displacement $L_2$ error" if quantity == "displacement"
+    ylabel = ("Relative displacement $L_2$ error" if quantity == "displacement"
               else "Hydrostatic-pressure $L_2$ error")
     ax.set_ylabel(ylabel)
     ax.grid(True, which="both", linestyle="--", linewidth=0.5, alpha=0.4)

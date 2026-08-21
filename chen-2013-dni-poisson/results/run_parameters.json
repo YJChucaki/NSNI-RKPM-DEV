@@ -1,0 +1,86 @@
+{
+  "problem": "Chen-Hillman-Ruter 2013 Figure 2 scalar Poisson DNI",
+  "domain": [
+    [
+      -1.0,
+      1.0
+    ],
+    [
+      -1.0,
+      1.0
+    ]
+  ],
+  "grid_sizes": [
+    6,
+    11,
+    21,
+    41
+  ],
+  "support_factor": 1.75,
+  "basis": "linear [1,x,y]",
+  "kernel": "existing-radial",
+  "integration": "DNI midpoint nodal areas",
+  "boundary_enforcement": "RK reconstruction constraints (Lagrange multipliers)",
+  "error_gauss_order": 8,
+  "fitted_L2_rate": 1.9537781729401045,
+  "fitted_H1_rate": 1.4751757859702024,
+  "reference_L2_rate": 2.01,
+  "reference_H1_rate": 1.06,
+  "finest_gauss_verification": {
+    "grid_size": 41,
+    "primary_order": 8,
+    "verification_order": 10,
+    "L2_primary": 0.00010737479672958985,
+    "L2_verification": 0.0001073753669858297,
+    "L2_relative_difference": 5.310894709201555e-06,
+    "H1_primary": 0.0016471835078292058,
+    "H1_verification": 0.0016436521277480068,
+    "H1_relative_difference": 0.002143889897157152
+  },
+  "diagnostics": {
+    "6": {
+      "nodal_area_sum": 4.000000000000001,
+      "nodal_area_sum_error": 8.881784197001252e-16,
+      "partition_error": 2.220446049250313e-16,
+      "linear_reproduction_error": 2.220446049250313e-16,
+      "gradient_reproduction_error": 1.887379141862766e-15,
+      "max_nodal_moment_condition": 59.38309242475545,
+      "relative_solver_residual": 9.681677197883505e-17,
+      "boundary_reconstruction_error": 6.476252648061915e-18,
+      "postprocess_max_moment_condition": 55.59587370211736
+    },
+    "11": {
+      "nodal_area_sum": 4.000000000000002,
+      "nodal_area_sum_error": 1.7763568394002505e-15,
+      "partition_error": 4.440892098500626e-16,
+      "linear_reproduction_error": 3.3306690738754696e-16,
+      "gradient_reproduction_error": 1.9475119418097148e-15,
+      "max_nodal_moment_condition": 235.60579032859098,
+      "relative_solver_residual": 7.793041939285705e-17,
+      "boundary_reconstruction_error": 5.421010862427522e-20,
+      "postprocess_max_moment_condition": 220.85202735289033
+    },
+    "21": {
+      "nodal_area_sum": 4.000000000000002,
+      "nodal_area_sum_error": 1.7763568394002505e-15,
+      "partition_error": 6.661338147750939e-16,
+      "linear_reproduction_error": 4.440892098500626e-16,
+      "gradient_reproduction_error": 5.10702591327572e-15,
+      "max_nodal_moment_condition": 940.5319536531495,
+      "relative_solver_residual": 1.3902908383597036e-16,
+      "boundary_reconstruction_error": 1.3552527156068805e-20,
+      "postprocess_max_moment_condition": 881.9058182333677
+    },
+    "41": {
+      "nodal_area_sum": 4.000000000000002,
+      "nodal_area_sum_error": 1.7763568394002505e-15,
+      "partition_error": 4.440892098500626e-16,
+      "linear_reproduction_error": 4.440892098500626e-16,
+      "gradient_reproduction_error": 1.5765166949677223e-14,
+      "max_nodal_moment_condition": 3760.2453227124474,
+      "relative_solver_residual": 2.581396542153778e-16,
+      "boundary_reconstruction_error": 1.6940658945086007e-21,
+      "postprocess_max_moment_condition": 3526.1281606178745
+    }
+  }
+}

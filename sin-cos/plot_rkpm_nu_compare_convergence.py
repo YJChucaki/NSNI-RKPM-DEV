@@ -161,7 +161,7 @@ def main() -> None:
         rf"Convergence vs Poisson ratio ($\nu$ = "
         + ", ".join(str(nu) for nu in args.nus) + ")")
     ax.set_xlabel(r"Particle spacing $h$")
-    ax.set_ylabel(r"Displacement $L_2$ error")
+    ax.set_ylabel(r"Relative displacement $L_2$ error")
     ax.grid(True, which="both", linestyle="--", linewidth=0.6, alpha=0.45)
 
     legend_method = ax.legend(

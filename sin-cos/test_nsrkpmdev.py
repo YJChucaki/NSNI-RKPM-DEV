@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"common"))
 import nsni_pd_libs as ns
 
 
-def make_problem(order=1):
+def make_problem(order=1, kernel_geometry='radial'):
     dx = 0.5
     extent = 1.0
     ghost = order+1
@@ -49,6 +49,7 @@ def make_problem(order=1):
         Steps_btw_jacobian_eval=1,
         Use_linearized_model=True,
         Stabilization_scale=1.0,
+        Kernel_geometry=kernel_geometry,
     )
 
 
@@ -81,6 +82,20 @@ class TestNSRKPMDEV(unittest.TestCase):
         self.assertAlmostEqual(value, 0.0, places=11)
         np.testing.assert_allclose(gradient, np.zeros(2), atol=1e-9)
         np.testing.assert_allclose(hessian, np.array([[2.0, 0.0], [0.0, 0.0]]), atol=1e-8)
+
+    def test_tensor_product_square_support_and_reproduction(self):
+        problem = make_problem(kernel_geometry='tensor-product')
+        problem.setup_problem()
+        diagnostics = problem.shape_function_diagnostics()
+        self.assertLess(diagnostics['partition_error'], 1e-11)
+        self.assertLess(diagnostics['linear_reproduction_error'], 1e-11)
+        self.assertLess(diagnostics['gradient_reproduction_error'], 1e-9)
+        self.assertLess(diagnostics['constant_hessian_reproduction_error'], 1e-8)
+        a = problem.horizon
+        relative = np.array([[0.99*a, 0.99*a], [1.01*a, 0.0]])
+        weight = problem._kernel_with_derivatives(relative)[0]
+        self.assertGreater(weight[0], 0.0)
+        self.assertEqual(weight[1], 0.0)
 
     def test_linear_solve(self):
         self.problem.solve()

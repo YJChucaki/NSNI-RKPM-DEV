@@ -1,0 +1,261 @@
+{
+  "problem": "Chen-Hillman-Ruter 2013 Figure 2 scalar Poisson DNI",
+  "domain": [
+    [
+      -1.0,
+      1.0
+    ],
+    [
+      -1.0,
+      1.0
+    ]
+  ],
+  "grid_sizes": [
+    6,
+    11,
+    21,
+    41
+  ],
+  "methods": [
+    "NIRKPM",
+    "NSRKPM",
+    "NSRKPMDEV"
+  ],
+  "support_factor": 1.75,
+  "basis": "linear [1,x,y]",
+  "kernel": "paper-tensor-product",
+  "integration": "DNI midpoint nodal cells; NS methods add explicit Taylor moments",
+  "scalar_NSRKPMDEV_definition": "identical to NSRKPM because scalar isotropic Poisson diffusion has no volumetric/deviatoric constitutive split",
+  "boundary_enforcement": "RK reconstruction penalty",
+  "penalty_factor": 10000.0,
+  "penalty_parameter": 10000.0,
+  "error_gauss_order": 8,
+  "error_norms": "relative L2 and relative gradient H1 seminorm",
+  "fitted_rates": {
+    "NIRKPM": {
+      "L2": 2.1265060453927522,
+      "H1": 1.6892321681654208
+    },
+    "NSRKPM": {
+      "L2": 1.8635662597479759,
+      "H1": 1.686442531194004
+    },
+    "NSRKPMDEV": {
+      "L2": 1.8635662597479759,
+      "H1": 1.686442531194004
+    }
+  },
+  "reference_L2_rate": 2.01,
+  "reference_H1_rate": 1.06,
+  "finest_gauss_verification": {
+    "NIRKPM": {
+      "grid_size": 41,
+      "primary_order": 8,
+      "verification_order": 10,
+      "L2_relative_primary": 0.001945991023647097,
+      "L2_relative_verification": 0.0019461354190192443,
+      "L2_quadrature_relative_difference": 7.420145848186394e-05,
+      "H1_relative_primary": 0.0055049073280881555,
+      "H1_relative_verification": 0.005497615296808732,
+      "H1_quadrature_relative_difference": 0.0013246419684881225
+    },
+    "NSRKPM": {
+      "grid_size": 41,
+      "primary_order": 8,
+      "verification_order": 10,
+      "L2_relative_primary": 0.004453278932581465,
+      "L2_relative_verification": 0.004453142136186279,
+      "L2_quadrature_relative_difference": 3.071812865470297e-05,
+      "H1_relative_primary": 0.006794474030236957,
+      "H1_relative_verification": 0.006785994170218651,
+      "H1_quadrature_relative_difference": 0.0012480524585963338
+    },
+    "NSRKPMDEV": {
+      "grid_size": 41,
+      "primary_order": 8,
+      "verification_order": 10,
+      "L2_relative_primary": 0.004453278932581465,
+      "L2_relative_verification": 0.004453142136186279,
+      "L2_quadrature_relative_difference": 3.071812865470297e-05,
+      "H1_relative_primary": 0.006794474030236957,
+      "H1_relative_verification": 0.006785994170218651,
+      "H1_quadrature_relative_difference": 0.0012480524585963338
+    }
+  },
+  "diagnostics": {
+    "NIRKPM": {
+      "6": {
+        "nodal_area_sum": 4.0,
+        "nodal_area_sum_error": 0.0,
+        "method": "NIRKPM",
+        "partition_error": 4.440892098500626e-16,
+        "linear_reproduction_error": 3.3306690738754696e-16,
+        "gradient_reproduction_error": 1.9984014443252818e-15,
+        "max_nodal_moment_condition": 53.82670666760019,
+        "relative_solver_residual": 1.995928203325644e-14,
+        "boundary_reconstruction_error": 5.095868848063681e-06,
+        "boundary_enforcement": "penalty",
+        "penalty_parameter": 10000.0,
+        "postprocess_max_moment_condition": 50.76298410812786
+      },
+      "11": {
+        "nodal_area_sum": 3.999999999999998,
+        "nodal_area_sum_error": 2.220446049250313e-15,
+        "method": "NIRKPM",
+        "partition_error": 3.3306690738754696e-16,
+        "linear_reproduction_error": 3.3306690738754696e-16,
+        "gradient_reproduction_error": 2.886579864025407e-15,
+        "max_nodal_moment_condition": 213.36533419394974,
+        "relative_solver_residual": 2.5472074700230347e-14,
+        "boundary_reconstruction_error": 2.9340851724523063e-06,
+        "boundary_enforcement": "penalty",
+        "penalty_parameter": 10000.0,
+        "postprocess_max_moment_condition": 201.48323652775852
+      },
+      "21": {
+        "nodal_area_sum": 4.0000000000000036,
+        "nodal_area_sum_error": 3.552713678800501e-15,
+        "method": "NIRKPM",
+        "partition_error": 4.440892098500626e-16,
+        "linear_reproduction_error": 3.3306690738754696e-16,
+        "gradient_reproduction_error": 5.995204332975845e-15,
+        "max_nodal_moment_condition": 851.5592204680457,
+        "relative_solver_residual": 6.0465405173550935e-15,
+        "boundary_reconstruction_error": 1.5778889525461888e-06,
+        "boundary_enforcement": "penalty",
+        "penalty_parameter": 10000.0,
+        "postprocess_max_moment_condition": 804.397074104114
+      },
+      "41": {
+        "nodal_area_sum": 4.000000000000005,
+        "nodal_area_sum_error": 5.329070518200751e-15,
+        "method": "NIRKPM",
+        "partition_error": 4.440892098500626e-16,
+        "linear_reproduction_error": 4.440892098500626e-16,
+        "gradient_reproduction_error": 1.887379141862766e-14,
+        "max_nodal_moment_condition": 3404.3444534798955,
+        "relative_solver_residual": 2.260059867922443e-15,
+        "boundary_reconstruction_error": 7.940723078309586e-07,
+        "boundary_enforcement": "penalty",
+        "penalty_parameter": 10000.0,
+        "postprocess_max_moment_condition": 3216.0604897071917
+      }
+    },
+    "NSRKPM": {
+      "6": {
+        "nodal_area_sum": 4.0,
+        "nodal_area_sum_error": 0.0,
+        "method": "NSRKPM",
+        "partition_error": 4.440892098500626e-16,
+        "linear_reproduction_error": 3.3306690738754696e-16,
+        "gradient_reproduction_error": 1.9984014443252818e-15,
+        "max_nodal_moment_condition": 53.82670666760019,
+        "relative_solver_residual": 3.237083993184251e-14,
+        "boundary_reconstruction_error": 4.904312981284155e-06,
+        "boundary_enforcement": "penalty",
+        "penalty_parameter": 10000.0,
+        "postprocess_max_moment_condition": 50.76298410812786
+      },
+      "11": {
+        "nodal_area_sum": 3.999999999999998,
+        "nodal_area_sum_error": 2.220446049250313e-15,
+        "method": "NSRKPM",
+        "partition_error": 3.3306690738754696e-16,
+        "linear_reproduction_error": 3.3306690738754696e-16,
+        "gradient_reproduction_error": 2.886579864025407e-15,
+        "max_nodal_moment_condition": 213.36533419394974,
+        "relative_solver_residual": 2.3618477051393923e-14,
+        "boundary_reconstruction_error": 2.8786311098560576e-06,
+        "boundary_enforcement": "penalty",
+        "penalty_parameter": 10000.0,
+        "postprocess_max_moment_condition": 201.48323652775852
+      },
+      "21": {
+        "nodal_area_sum": 4.0000000000000036,
+        "nodal_area_sum_error": 3.552713678800501e-15,
+        "method": "NSRKPM",
+        "partition_error": 4.440892098500626e-16,
+        "linear_reproduction_error": 3.3306690738754696e-16,
+        "gradient_reproduction_error": 5.995204332975845e-15,
+        "max_nodal_moment_condition": 851.5592204680457,
+        "relative_solver_residual": 1.1796876451036683e-14,
+        "boundary_reconstruction_error": 1.5718311152075932e-06,
+        "boundary_enforcement": "penalty",
+        "penalty_parameter": 10000.0,
+        "postprocess_max_moment_condition": 804.397074104114
+      },
+      "41": {
+        "nodal_area_sum": 4.000000000000005,
+        "nodal_area_sum_error": 5.329070518200751e-15,
+        "method": "NSRKPM",
+        "partition_error": 4.440892098500626e-16,
+        "linear_reproduction_error": 4.440892098500626e-16,
+        "gradient_reproduction_error": 1.887379141862766e-14,
+        "max_nodal_moment_condition": 3404.3444534798955,
+        "relative_solver_residual": 1.7296441711861152e-15,
+        "boundary_reconstruction_error": 7.933005912968242e-07,
+        "boundary_enforcement": "penalty",
+        "penalty_parameter": 10000.0,
+        "postprocess_max_moment_condition": 3216.0604897071917
+      }
+    },
+    "NSRKPMDEV": {
+      "6": {
+        "nodal_area_sum": 4.0,
+        "nodal_area_sum_error": 0.0,
+        "method": "NSRKPMDEV",
+        "partition_error": 4.440892098500626e-16,
+        "linear_reproduction_error": 3.3306690738754696e-16,
+        "gradient_reproduction_error": 1.9984014443252818e-15,
+        "max_nodal_moment_condition": 53.82670666760019,
+        "relative_solver_residual": 3.237083993184251e-14,
+        "boundary_reconstruction_error": 4.904312981284155e-06,
+        "boundary_enforcement": "penalty",
+        "penalty_parameter": 10000.0,
+        "postprocess_max_moment_condition": 50.76298410812786
+      },
+      "11": {
+        "nodal_area_sum": 3.999999999999998,
+        "nodal_area_sum_error": 2.220446049250313e-15,
+        "method": "NSRKPMDEV",
+        "partition_error": 3.3306690738754696e-16,
+        "linear_reproduction_error": 3.3306690738754696e-16,
+        "gradient_reproduction_error": 2.886579864025407e-15,
+        "max_nodal_moment_condition": 213.36533419394974,
+        "relative_solver_residual": 2.3618477051393923e-14,
+        "boundary_reconstruction_error": 2.8786311098560576e-06,
+        "boundary_enforcement": "penalty",
+        "penalty_parameter": 10000.0,
+        "postprocess_max_moment_condition": 201.48323652775852
+      },
+      "21": {
+        "nodal_area_sum": 4.0000000000000036,
+        "nodal_area_sum_error": 3.552713678800501e-15,
+        "method": "NSRKPMDEV",
+        "partition_error": 4.440892098500626e-16,
+        "linear_reproduction_error": 3.3306690738754696e-16,
+        "gradient_reproduction_error": 5.995204332975845e-15,
+        "max_nodal_moment_condition": 851.5592204680457,
+        "relative_solver_residual": 1.1796876451036683e-14,
+        "boundary_reconstruction_error": 1.5718311152075932e-06,
+        "boundary_enforcement": "penalty",
+        "penalty_parameter": 10000.0,
+        "postprocess_max_moment_condition": 804.397074104114
+      },
+      "41": {
+        "nodal_area_sum": 4.000000000000005,
+        "nodal_area_sum_error": 5.329070518200751e-15,
+        "method": "NSRKPMDEV",
+        "partition_error": 4.440892098500626e-16,
+        "linear_reproduction_error": 4.440892098500626e-16,
+        "gradient_reproduction_error": 1.887379141862766e-14,
+        "max_nodal_moment_condition": 3404.3444534798955,
+        "relative_solver_residual": 1.7296441711861152e-15,
+        "boundary_reconstruction_error": 7.933005912968242e-07,
+        "boundary_enforcement": "penalty",
+        "penalty_parameter": 10000.0,
+        "postprocess_max_moment_condition": 3216.0604897071917
+      }
+    }
+  }
+}
