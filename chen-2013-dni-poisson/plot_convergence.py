@@ -1,9 +1,10 @@
-"""Plot relative L2/H1 convergence for the three scalar RKPM methods."""
+"""Plot relative L2/H1 convergence for the scalar RKPM methods."""
 
 from __future__ import annotations
 
 import argparse
 import csv
+import json
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -11,11 +12,11 @@ import numpy as np
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
-METHODS = ("NIRKPM", "NSRKPM", "NSRKPMDEV")
+METHODS = ("NIRKPM", "NITI-SO", "NSRKPM")
 STYLES = {
     "NIRKPM": dict(color="black", marker="o", linestyle="-"),
+    "NITI-SO": dict(color="tab:red", marker="D", linestyle="-"),
     "NSRKPM": dict(color="tab:orange", marker="s", linestyle="-"),
-    "NSRKPMDEV": dict(color="tab:blue", marker="x", linestyle="--"),
 }
 
 
@@ -50,8 +51,6 @@ def plot_panel(axis, data: dict[str, dict[str, np.ndarray]], error_field: str,
         fitted = float(np.polyfit(np.log(h), np.log(error), 1)[0])
         style = STYLES[method]
         label = rf"{method} (fit $p={fitted:.3f}$)"
-        if method == "NSRKPMDEV":
-            label += " = NSRKPM for scalar Poisson"
         axis.loglog(h, error, linewidth=2.0, markersize=7,
                     markerfacecolor="white", markeredgewidth=1.5,
                     label=label, **style)
@@ -60,10 +59,6 @@ def plot_panel(axis, data: dict[str, dict[str, np.ndarray]], error_field: str,
             reference_h = h[order]
             reference_error = error[order]
 
-        # The two stabilized scalar curves coincide exactly.  Annotate their
-        # common segment rates only once to keep the figure legible.
-        if method == "NSRKPMDEV":
-            continue
         rates = data[method][rate_field]
         vertical_offset = 8 if method == "NIRKPM" else -16
         for index in range(1, h.size):
@@ -88,12 +83,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--input", type=Path,
-        default=(SCRIPT_DIR / "results_three_methods_square_support_penalty"
+        default=(SCRIPT_DIR / "results_four_methods_chen2013_nonuniform"
                  / "convergence.csv"))
     parser.add_argument(
         "--output", type=Path,
-        default=(SCRIPT_DIR / "png_three_methods_square_support_penalty"
+        default=(SCRIPT_DIR / "png_four_methods_chen2013_nonuniform"
                  / "relative_error_convergence.png"))
+    parser.add_argument("--title", default=None)
     args = parser.parse_args()
 
     data = load_results(args.input)
@@ -104,8 +100,18 @@ def main() -> None:
     plot_panel(
         axes[1], data, "H1_relative_error", "H1_adjacent_rate",
         r"Relative gradient $H^1$ seminorm error", 1.0)
-    figure.suptitle(
-        "Chen–Hillman–Rüter 2013: square-support RKPM, penalty boundary")
+    title = args.title
+    if title is None:
+        parameters_path = args.input.parent / "run_parameters.json"
+        if parameters_path.exists():
+            with parameters_path.open(encoding="utf-8") as stream:
+                parameters = json.load(stream)
+            mesh_label = parameters.get("mesh_type", "unknown")
+            solution_label = parameters.get("exact_solution", "manufactured solution")
+            title = f"{solution_label}: {mesh_label} nodes"
+        else:
+            title = "Scalar Poisson convergence comparison"
+    figure.suptitle(title)
     figure.tight_layout()
     args.output.parent.mkdir(parents=True, exist_ok=True)
     figure.savefig(args.output, dpi=220, bbox_inches="tight")

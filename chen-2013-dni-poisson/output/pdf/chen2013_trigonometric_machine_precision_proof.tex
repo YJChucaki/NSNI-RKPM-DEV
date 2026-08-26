@@ -1,0 +1,313 @@
+\documentclass[UTF8,11pt,a4paper]{ctexart}
+
+\usepackage[a4paper,margin=2.25cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm,bm}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{hyperref}
+
+\hypersetup{colorlinks=true,linkcolor=blue,urlcolor=blue}
+\setlength{\parindent}{2em}
+\setlength{\parskip}{0.3em}
+\newtheorem{lemma}{引理}
+\newtheorem{theorem}{定理}
+\newtheorem{corollary}{推论}
+
+\title{Chen 2013 三角函数平方积分达到机器精度的证明}
+\author{NIRKPM、NSRKPM 与 NITI-SO 固定被积函数测试}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+考虑 Chen 2013 Poisson 算例的解析函数
+\[
+B(x,y)=\frac{\sin(\pi x)\sin(\pi y)}{2\pi^2}
+\]
+及固定被积函数 $f=B^2$。本文证明：在 $[-1,1]^2$ 上采用当前均布节点域
+（内部整节点域、边界半节点域、角点四分之一节点域）时，NIRKPM 节点积分在
+精确算术中严格等于解析积分；NITI-SO 的完整二阶 Taylor 修正全局严格为零，
+所以也保持精确。程序中观测到的 $10^{-16}$--$10^{-15}$ 相对误差仅来自双精度
+浮点舍入。相反，NSRKPM 缺少完整二阶项，具有可解析写出的相对误差
+$\pi^2h^2/6$。
+\end{abstract}
+
+\section{问题与解析积分}
+
+令
+\begin{equation}
+  c=\frac{1}{2\pi^2},\qquad
+  B(x,y)=c\sin(\pi x)\sin(\pi y),\qquad
+  f(x,y)=B^2(x,y),
+\end{equation}
+积分区域为 $\Omega=[-1,1]^2$。由于
+\begin{equation}
+  \int_{-1}^{1}\sin^2(\pi x)\,\mathrm dx=1,
+\end{equation}
+解析积分为
+\begin{equation}
+\begin{aligned}
+  I
+  &=\int_{\Omega}B^2\,\mathrm d\Omega \\
+  &=c^2
+  \left(\int_{-1}^{1}\sin^2(\pi x)\,\mathrm dx\right)
+  \left(\int_{-1}^{1}\sin^2(\pi y)\,\mathrm dy\right)\\
+  &=c^2=\frac{1}{4\pi^4}
+  =2.5664955636710840\times10^{-3}.
+\end{aligned}
+\end{equation}
+
+本文证明的是固定函数 $B^2$ 的积分精度，而不是整个 RKPM Poisson 离散解达到
+机器精度。固定被积函数测试不含 support 参数，也不含随网格变化的 RKPM 形函数误差。
+
+\section{均布节点积分规则}
+
+每个坐标方向划分 $n$ 个区间，令
+\begin{equation}
+  h=\frac{2}{n},\qquad
+  x_j=-1+jh=-1+\frac{2j}{n},\qquad j=0,\ldots,n.
+\end{equation}
+当前四级网格对应
+\begin{equation}
+  n=5,10,20,40.
+\end{equation}
+内部节点域宽度为 $h$，两端节点域宽度为 $h/2$，故一维 NIRKPM 规则正是复合
+梯形规则
+\begin{equation}
+  T_n[g]=h\left[
+  \frac12g(x_0)+\sum_{j=1}^{n-1}g(x_j)+\frac12g(x_n)
+  \right].
+\end{equation}
+二维节点域是两个一维节点域的张量积，因此
+\begin{equation}
+  T_{n,n}=T_n^xT_n^y.
+\end{equation}
+
+\section{离散三角求和引理}
+
+\begin{lemma}
+若 $n$ 不整除 2，则
+\begin{equation}
+  \sum_{j=0}^{n-1}\sin^2\!\left(\frac{2\pi j}{n}\right)=\frac n2,
+  \qquad
+  \sum_{j=0}^{n-1}\cos^2\!\left(\frac{2\pi j}{n}\right)=\frac n2.
+\end{equation}
+\end{lemma}
+
+\begin{proof}
+由单位根求和
+\begin{equation}
+  \sum_{j=0}^{n-1}e^{\mathrm i4\pi j/n}=0,
+  \qquad n\nmid 2,
+\end{equation}
+取实部可得
+\begin{equation}
+  \sum_{j=0}^{n-1}\cos\!\left(\frac{4\pi j}{n}\right)=0.
+\end{equation}
+再利用
+\begin{equation}
+  \sin^2\theta=\frac{1-\cos(2\theta)}2,
+  \qquad
+  \cos^2\theta=\frac{1+\cos(2\theta)}2,
+\end{equation}
+即可得到结论。
+\end{proof}
+
+对于当前 $n=5,10,20,40$，引理条件全部成立。又因为
+\begin{equation}
+  \sin^2(\pi x_j)
+  =\sin^2\!\left(-\pi+\frac{2\pi j}{n}\right)
+  =\sin^2\!\left(\frac{2\pi j}{n}\right),
+\end{equation}
+端点值为零，所以
+\begin{equation}
+\begin{aligned}
+  T_n[\sin^2(\pi x)]
+  &=h\sum_{j=0}^{n-1}\sin^2\!\left(\frac{2\pi j}{n}\right)
+  =\frac{2}{n}\frac n2=1.
+\end{aligned}
+\end{equation}
+同理
+\begin{equation}
+  T_n[\cos^2(\pi x)]=1.
+\end{equation}
+
+\section{NIRKPM 的离散精确性}
+
+\begin{theorem}
+对上述四级均布网格，NIRKPM 对 $f=B^2$ 的积分在精确算术中严格等于解析积分。
+\end{theorem}
+
+\begin{proof}
+由于 $B^2$ 可分离，二维节点积分为
+\begin{equation}
+\begin{aligned}
+  I_{\mathrm{NIR}}
+  &=c^2T_n^x[\sin^2(\pi x)]T_n^y[\sin^2(\pi y)]\\
+  &=c^2(1)(1)=c^2=\frac{1}{4\pi^4}=I.
+\end{aligned}
+\end{equation}
+\end{proof}
+
+另一种等价解释是
+\begin{equation}
+  \sin^2(\pi x)=\frac{1-\cos(2\pi x)}2.
+\end{equation}
+被积函数只含常数模态与离散 Fourier 模态 $k=2$；当前节点规则精确积分常数，
+且单位根求和使 $k=2$ 模态严格消失。因此这里不是误差随 $h$ 渐近趋零，而是
+每一级网格都满足离散恒等式 $I_{\mathrm{NIR}}=I$。
+
+\section{NITI-SO 完整二阶修正的全局抵消}
+
+对于 $f=B^2$，当前 NITI-SO 公式可写成
+\begin{equation}
+\begin{aligned}
+I_{\mathrm{SO}}=I_{\mathrm{NIR}}+\sum_I A_I\bigg[
+&2\bar M_a^IB_IB_{I,a}\\
+&+\bar M_{ab}^I
+\left(B_{I,a}B_{I,b}+B_IB_{I,ab}\right)
+\bigg],
+\end{aligned}
+\end{equation}
+其中 $\bar M_a^I$、$\bar M_{ab}^I$ 是关于节点的归一化一阶、二阶节点域矩。
+
+\subsection{一阶矩项和混合矩项}
+
+均布内部节点域关于节点中心对称，故内部节点的一阶矩为零。只有边界半节点域的
+一阶矩非零，但整个边界上 $B=0$，所以
+\begin{equation}
+  2\bar M_a^IB_IB_{I,a}=0.
+\end{equation}
+混合矩 $\bar M_{xy}$ 只可能在角点不为零；角点处
+\begin{equation}
+  B=B_{,x}=B_{,y}=0,
+\end{equation}
+故混合二阶项也为零。
+
+\subsection{对角二阶项}
+
+所有均布节点域，包括边界半节点域，均有
+\begin{equation}
+  \bar M_{xx}=\bar M_{yy}=\frac{h^2}{12}.
+\end{equation}
+剩余修正因此为
+\begin{equation}
+  \Delta_{\mathrm{SO}}
+  =\frac{h^2}{12}T_{n,n}
+  \left[|\nabla B|^2+B\nabla^2B\right].
+\end{equation}
+
+首先，由
+\begin{equation}
+  B_{,x}=c\pi\cos(\pi x)\sin(\pi y),\qquad
+  B_{,y}=c\pi\sin(\pi x)\cos(\pi y),
+\end{equation}
+及前述三角求和引理，有
+\begin{equation}
+\begin{aligned}
+T_{n,n}[|\nabla B|^2]
+&=c^2\pi^2\bigl[
+T_n(\cos^2)T_n(\sin^2)
++T_n(\sin^2)T_n(\cos^2)
+\bigr]\\
+&=2c^2\pi^2=\frac{1}{2\pi^2}.
+\end{aligned}
+\end{equation}
+其次，当前函数是 Laplace 算子的特征函数：
+\begin{equation}
+  \nabla^2B=-2\pi^2B.
+\end{equation}
+所以
+\begin{equation}
+  T_{n,n}[B\nabla^2B]
+  =-2\pi^2T_{n,n}[B^2]
+  =-2\pi^2\frac{1}{4\pi^4}
+  =-\frac{1}{2\pi^2}.
+\end{equation}
+两项严格抵消：
+\begin{equation}
+  T_{n,n}[|\nabla B|^2+B\nabla^2B]=0.
+\end{equation}
+因此
+\begin{equation}
+  \boxed{\Delta_{\mathrm{SO}}=0},
+  \qquad
+  \boxed{I_{\mathrm{NITI-SO}}=I_{\mathrm{NIR}}=I}.
+\end{equation}
+
+\section{NSRKPM 为什么保持二阶误差}
+
+NSRKPM 只保留导数--导数项，缺少完整二阶展开中的 $BB_{,ab}$ 项。因此在当前
+均布网格上
+\begin{equation}
+\begin{aligned}
+  \Delta_{\mathrm{NS}}
+  &=\frac{h^2}{12}T_{n,n}[|\nabla B|^2]
+  =\frac{h^2}{24\pi^2}.
+\end{aligned}
+\end{equation}
+除以解析积分 $I=1/(4\pi^4)$，得到精确的相对误差公式
+\begin{equation}
+  \boxed{e_{\mathrm{NS}}=\frac{|\Delta_{\mathrm{NS}}|}{I}
+  =\frac{\pi^2h^2}{6}}.
+\end{equation}
+
+\begin{table}[htbp]
+\centering
+\caption{NSRKPM 理论相对误差与程序结果核对}
+\begin{tabular}{ccc}
+\toprule
+$h$ & 理论值 $\pi^2h^2/6$ & 程序结果\\
+\midrule
+0.40 & 0.26318945 & 0.26318945\\
+0.20 & 0.06579736 & 0.06579736\\
+0.10 & 0.01644934 & 0.01644934\\
+0.05 & 0.00411234 & 0.00411234\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+该逐级一致性也反向验证了程序中的节点域二阶矩和 NS Taylor 项确实按上述公式组装。
+
+\section{从严格零误差到机器精度}
+
+上述证明基于精确实数运算，给出
+\begin{equation}
+  I_{\mathrm{NIR}}-I=0,
+  \qquad
+  I_{\mathrm{NITI-SO}}-I=0.
+\end{equation}
+实际程序使用 IEEE 754 双精度浮点数，因而存在以下舍入来源：
+\begin{itemize}
+  \item $\pi$ 不能用有限二进制数精确表示；
+  \item 数值库计算的 $\sin(\pi)$ 通常约为 $10^{-16}$，而不是严格为零；
+  \item 节点面积、乘法和多节点累加引入舍入误差；
+  \item 解析值与离散值采用不同运算顺序，最终舍入可能不同。
+\end{itemize}
+所以理论零误差在程序中表现为约 $10^{-18}$ 的绝对误差，对应
+$10^{-16}$--$10^{-15}$ 的相对误差。某一级结果恰为
+\texttt{0.0}，只说明离散值和解析值最终舍入为同一个双精度数。
+
+\section{适用范围与结论}
+
+机器精度依赖以下条件同时成立：
+\begin{enumerate}
+  \item 区域为 $[-1,1]^2$，节点为与坐标轴对齐的均匀张量积网格；
+  \item 边界采用半节点域、角点采用四分之一节点域，即复合梯形权重；
+  \item 被积函数为上述对齐的三角 Fourier 模态平方；
+  \item 区间数满足 $n\nmid2$，当前 $n=5,10,20,40$ 均满足；
+  \item NITI-SO 同时保留导数--导数项和 $BB_{,ab}$ 两端项。
+\end{enumerate}
+改成非均布网格、非对齐频率、变量系数或不完整二阶展开后，离散 Fourier 消去和
+二阶项抵消一般不再成立。因此，本算例中的机器精度应解释为
+\begin{equation}
+\boxed{
+\text{均布节点规则的离散 Fourier 精确性}
++\text{NITI-SO 完整二阶项的全局抵消},
+}
+\end{equation}
+而不能解释为 NIRKPM 或 NITI-SO 对任意函数都具有无限高阶积分精度。
+
+\end{document}

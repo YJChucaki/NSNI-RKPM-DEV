@@ -1,0 +1,168 @@
+{
+  "coordinate_mapping": {
+    "TeX_domain": "[0,1] x [0,1]",
+    "computational_domain": "[-1,1] x [-1,1]",
+    "mapping": "x=2X-1, y=2Y-1",
+    "TeX_wave_vector": [
+      5.0,
+      3.0
+    ],
+    "mapped_wave_vector": [
+      2.5,
+      1.5
+    ]
+  },
+  "per_grid_orderings": {
+    "6": {
+      "stiffness_error_order_best_to_worst": [
+        "NIRKPM",
+        "NITI-SO",
+        "NSRKPM"
+      ],
+      "solution_error_order_nodal_best_to_worst": [
+        "NIRKPM",
+        "NSRKPM",
+        "NITI-SO"
+      ],
+      "solution_error_order_gauss_best_to_worst": [
+        "NSRKPM",
+        "NITI-SO",
+        "NIRKPM"
+      ]
+    },
+    "11": {
+      "stiffness_error_order_best_to_worst": [
+        "NIRKPM",
+        "NITI-SO",
+        "NSRKPM"
+      ],
+      "solution_error_order_nodal_best_to_worst": [
+        "NIRKPM",
+        "NSRKPM",
+        "NITI-SO"
+      ],
+      "solution_error_order_gauss_best_to_worst": [
+        "NITI-SO",
+        "NSRKPM",
+        "NIRKPM"
+      ]
+    },
+    "21": {
+      "stiffness_error_order_best_to_worst": [
+        "NIRKPM",
+        "NITI-SO",
+        "NSRKPM"
+      ],
+      "solution_error_order_nodal_best_to_worst": [
+        "NIRKPM",
+        "NITI-SO",
+        "NSRKPM"
+      ],
+      "solution_error_order_gauss_best_to_worst": [
+        "NITI-SO",
+        "NSRKPM",
+        "NIRKPM"
+      ]
+    }
+  },
+  "finest_grid": 21,
+  "expected_stiffness_order_best_to_worst": [
+    "NITI-SO",
+    "NSRKPM",
+    "NIRKPM"
+  ],
+  "actual_stiffness_order_best_to_worst": [
+    "NIRKPM",
+    "NITI-SO",
+    "NSRKPM"
+  ],
+  "stiffness_order_verified": false,
+  "expected_gauss_solution_order_best_to_worst": [
+    "NITI-SO",
+    "NSRKPM",
+    "NIRKPM"
+  ],
+  "actual_gauss_solution_order_best_to_worst": [
+    "NITI-SO",
+    "NSRKPM",
+    "NIRKPM"
+  ],
+  "gauss_solution_order_verified": true,
+  "nodal_solution_order_best_to_worst": [
+    "NIRKPM",
+    "NITI-SO",
+    "NSRKPM"
+  ],
+  "load_stiffness_coupling_changes_solution_order": true,
+  "max_exact_identity_relative_discrepancy": 1.402309139315076e-13,
+  "max_linear_system_relative_residual": 6.739422401118776e-16,
+  "finest_grid_max_first_order_relative_discrepancy": 0.8712560535174534,
+  "finest_grid_nodal_metrics": {
+    "NIRKPM": {
+      "E_K": 0.4685629083803025,
+      "E_u": 0.00426588784361311,
+      "rho": 0.38083102136050895,
+      "cancellation_ratio": 0.5805126120498124
+    },
+    "NSRKPM": {
+      "E_K": 0.8099227201384812,
+      "E_u": 0.012432752522970195,
+      "rho": -0.7514040389696415,
+      "cancellation_ratio": 0.9358274775394062
+    },
+    "NITI-SO": {
+      "E_K": 0.6735107828240833,
+      "E_u": 0.011743934708182809,
+      "rho": -0.8423242424418084,
+      "cancellation_ratio": 0.9598295125688542
+    }
+  },
+  "finest_grid_gauss_metrics": {
+    "NIRKPM": {
+      "E_K": 0.4685629083803025,
+      "E_u": 0.008935771835775154
+    },
+    "NSRKPM": {
+      "E_K": 0.8099227201384812,
+      "E_u": 0.005310030570368323
+    },
+    "NITI-SO": {
+      "E_K": 0.6735107828240833,
+      "E_u": 0.0045991079718587635
+    }
+  },
+  "grid_diagnostics": [
+    {
+      "grid_size": 6,
+      "N": 36,
+      "h_mapped": 0.4,
+      "reference_E_u_L2_relative_to_analytical": 0.06231327188809288,
+      "reference_system_relative_residual": 1.595595594590374e-16,
+      "elapsed_seconds": 1.9497549533843994,
+      "reference_quadrature_verification": {}
+    },
+    {
+      "grid_size": 11,
+      "N": 121,
+      "h_mapped": 0.2,
+      "reference_E_u_L2_relative_to_analytical": 0.01129721569382641,
+      "reference_system_relative_residual": 3.6524881567543e-16,
+      "elapsed_seconds": 7.861250877380371,
+      "reference_quadrature_verification": {}
+    },
+    {
+      "grid_size": 21,
+      "N": 441,
+      "h_mapped": 0.1,
+      "reference_E_u_L2_relative_to_analytical": 0.001992352377441293,
+      "reference_system_relative_residual": 4.325552335288586e-16,
+      "elapsed_seconds": 41.996530294418335,
+      "reference_quadrature_verification": {
+        "reference_order": 8,
+        "verification_order": 10,
+        "stiffness_relative_difference": 0.0008028482439940309,
+        "load_relative_difference": 1.615586648862724e-06
+      }
+    }
+  ]
+}

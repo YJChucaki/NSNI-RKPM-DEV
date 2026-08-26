@@ -1,0 +1,253 @@
+\documentclass[UTF8,11pt,a4paper]{ctexart}
+
+\usepackage[a4paper,margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb,bm}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{array}
+\usepackage{hyperref}
+\usepackage{xcolor}
+
+\hypersetup{colorlinks=true,linkcolor=blue,urlcolor=blue}
+\graphicspath{{./}}
+\setlength{\parindent}{2em}
+\setlength{\parskip}{0.25em}
+\newcommand{\mach}{\text{机器精度}}
+
+\title{NIRKPM、NSRKPM 与 NITI-SO\\固定光滑被积函数积分精度测试报告}
+\author{Chen--Hillman--R\"uter 2013 Poisson 算例数值测试}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+本文在区域 $\Omega=[-1,1]^2$ 上，用相同的四级节点离散
+（$6\times6$、$11\times11$、$21\times21$、$41\times41$）比较
+NIRKPM、NSRKPM 和 NITI-SO 对固定光滑函数的积分精度。测试同时包含均布网格
+与论文式嵌套非均布网格（$\beta=0.2$，随机种子为 0）。结果表明：在不存在
+特殊频率匹配时，NIRKPM 与 NSRKPM 通常表现为二阶，而 NITI-SO 接近四阶；
+但是，\textbf{NIRKPM 与 NSRKPM 的积分误差大小不存在统一排序}。指数函数测试中
+NSRKPM 更准确，而 Chen 2013 三角函数测试中 NIRKPM 更准确。其原因是 NSRKPM
+增加的导数乘积项不是保证误差单调减小的正定修正，其与 NIRKPM 主误差之间可能
+同号叠加，也可能异号抵消。
+\end{abstract}
+
+\section{积分公式与误差指标}
+
+记节点 $\bm{x}_I$ 的积分域面积为 $A_I$，归一化一阶矩和二阶矩分别为
+$\bar M_a^I$ 与 $\bar M_{ab}^I$。对光滑的标量或向量函数 $\bm B$，考虑
+\begin{equation}
+  I=\int_\Omega \bm B\mathbin{\cdot}\bm B\,\mathrm d\Omega .
+\end{equation}
+NIRKPM 的零阶节点积分为
+\begin{equation}
+  I_{\mathrm{NIR}}
+  =\sum_I A_I\,\bm B_I\mathbin{\cdot}\bm B_I .
+\end{equation}
+NSRKPM 在此基础上加入一阶矩项及导数--导数二阶矩项：
+\begin{equation}
+\begin{aligned}
+  I_{\mathrm{NS}}=I_{\mathrm{NIR}}
+  +\sum_I A_I\bigl[
+  2\bar M_a^I\,\bm B_I\mathbin{\cdot}\bm B_{I,a}
+  +\bar M_{ab}^I\,\bm B_{I,a}\mathbin{\cdot}\bm B_{I,b}
+  \bigr].
+\end{aligned}
+\end{equation}
+NITI-SO 使用完整二阶 Taylor 积分公式：
+\begin{equation}
+\begin{aligned}
+  I_{\mathrm{SO}}=I_{\mathrm{NIR}}
+  +\sum_I A_I\bigl[
+  2\bar M_a^I\,\bm B_I\mathbin{\cdot}\bm B_{I,a}
+  +\bar M_{ab}^I(&\bm B_{I,a}\mathbin{\cdot}\bm B_{I,b}
+  +\bm B_I\mathbin{\cdot}\bm B_{I,ab})
+  \bigr].
+\end{aligned}
+\end{equation}
+重复指标 $a,b\in\{x,y\}$ 求和。相对积分误差定义为
+\begin{equation}
+  e_{\mathrm{rel}}=\frac{|I_h-I|}{|I|},
+\end{equation}
+四级拟合阶次由 $\log e_{\mathrm{rel}}$ 对 $\log h$ 的线性拟合斜率得到。
+小于 $100\epsilon_{\mathrm{mach}}$ 的误差记为机器精度，不进行阶次拟合。
+
+\section{测试函数与解析积分}
+
+本文汇总以下三组固定被积函数。
+\begin{enumerate}
+  \item 指数函数平方：
+  \begin{equation}
+    B=e^{0.37x+0.23y},\qquad f=B^2,\qquad
+    I=4.5311327287179406.
+  \end{equation}
+  \item Chen 2013 三角函数平方：
+  \begin{equation}
+    B=\frac{\sin(\pi x)\sin(\pi y)}{2\pi^2},\qquad f=B^2,
+    \qquad I=\frac{1}{4\pi^4}.
+  \end{equation}
+  \item Chen 2013 梯度能量（Poisson 刚度被积形式）：
+  \begin{equation}
+    \bm B=\nabla\!\left[
+    \frac{\sin(\pi x)\sin(\pi y)}{2\pi^2}\right],\qquad
+    f=\bm B\mathbin{\cdot}\bm B,\qquad I=\frac{1}{2\pi^2}.
+  \end{equation}
+\end{enumerate}
+
+\section{收敛率与最细网格误差汇总}
+
+表~\ref{tab:summary} 同时列出四级拟合阶次和 $41\times41$ 网格上的相对误差。
+表中方法顺序均为 NIRKPM、NSRKPM、NITI-SO。
+
+\begin{table}[H]
+\centering
+\small
+\caption{三组固定被积函数的积分精度汇总}
+\label{tab:summary}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{llccc|ccc}
+\toprule
+被积函数 & 网格 & \multicolumn{3}{c|}{拟合阶次 $p$}
+& \multicolumn{3}{c}{$41\times41$ 相对误差}\\
+& & NIR & NS & SO & NIR & NS & SO\\
+\midrule
+指数 $B^2$
+& 均布   & 2.0004 & 2.0008 & 4.0009 & $1.582\times10^{-4}$ & $3.954\times10^{-5}$ & $1.077\times10^{-8}$\\
+& 非均布 & 1.9884 & 1.9823 & 3.9715 & $1.685\times10^{-4}$ & $4.165\times10^{-5}$ & $1.179\times10^{-8}$\\
+\midrule
+Chen $B^2$
+& 均布   & \mach & 2.0000 & \mach & $1.690\times10^{-15}$ & $4.112\times10^{-3}$ & $1.690\times10^{-15}$\\
+& 非均布 & 1.9919 & 1.9959 & 3.8177 & $6.515\times10^{-4}$ & $4.407\times10^{-3}$ & $5.678\times10^{-6}$\\
+\midrule
+Chen $|\nabla B|^2$
+& 均布   & \mach & 2.0000 & \mach & $1.233\times10^{-15}$ & $4.112\times10^{-3}$ & $1.233\times10^{-15}$\\
+& 非均布 & 1.8434 & 2.0034 & 3.6679 & $4.569\times10^{-4}$ & $4.240\times10^{-3}$ & $4.397\times10^{-6}$\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{指数函数测试}
+
+指数函数不与当前节点规则发生特殊频率匹配。均布和非均布网格上，NIRKPM 与
+NSRKPM 都接近二阶，NITI-SO 接近四阶。在最细网格上，NSRKPM 的误差约为
+NIRKPM 的四分之一，因而在这一被积函数下有
+\begin{equation}
+  e_{\mathrm{NS}}<e_{\mathrm{NIR}}.
+\end{equation}
+
+\begin{figure}[H]
+\centering
+\begin{minipage}{0.49\textwidth}
+\centering
+\includegraphics[width=\linewidth]{png_fixed_integrand_accuracy/uniform_convergence.png}
+\end{minipage}\hfill
+\begin{minipage}{0.49\textwidth}
+\centering
+\includegraphics[width=\linewidth]{png_fixed_integrand_accuracy/nonuniform_convergence.png}
+\end{minipage}
+\caption{指数函数平方的积分误差：均布网格（左）与非均布网格（右）。}
+\end{figure}
+
+\subsection{Chen 2013 三角函数平方测试}
+
+均布网格上，NIRKPM 与 NITI-SO 因 $\sin^2(\pi x)\sin^2(\pi y)$ 和复合节点规则
+的特殊匹配达到机器精度。该结果属于离散频率精确性，不能解释为无限高阶。
+非均布网格打破此匹配后，NIRKPM 恢复为约二阶，NITI-SO 接近四阶；最细网格上
+NSRKPM 的误差约为 NIRKPM 的 $6.77$ 倍，因此此时
+\begin{equation}
+  e_{\mathrm{NIR}}<e_{\mathrm{NS}}.
+\end{equation}
+
+\begin{figure}[H]
+\centering
+\begin{minipage}{0.49\textwidth}
+\centering
+\includegraphics[width=\linewidth]{png_fixed_integrand_accuracy_chen2013/uniform_convergence.png}
+\end{minipage}\hfill
+\begin{minipage}{0.49\textwidth}
+\centering
+\includegraphics[width=\linewidth]{png_fixed_integrand_accuracy_chen2013/nonuniform_convergence.png}
+\end{minipage}
+\caption{Chen 2013 三角函数平方的积分误差。}
+\end{figure}
+
+\subsection{Chen 2013 梯度能量测试}
+
+该测试直接对应 Poisson 能量型被积函数 $\nabla B\cdot\nabla B$。均布网格仍存在
+特殊三角频率匹配。非均布最细网格上，NSRKPM 的误差约为 NIRKPM 的 $9.28$ 倍，
+而 NITI-SO 的误差约为 NIRKPM 的 $1/104$。NITI-SO 的完整二阶 Taylor 项明显
+降低了非均布网格上的主导截断误差。
+
+\begin{figure}[H]
+\centering
+\begin{minipage}{0.49\textwidth}
+\centering
+\includegraphics[width=\linewidth]{png_fixed_integrand_accuracy_chen2013_gradient/uniform_convergence.png}
+\end{minipage}\hfill
+\begin{minipage}{0.49\textwidth}
+\centering
+\includegraphics[width=\linewidth]{png_fixed_integrand_accuracy_chen2013_gradient/nonuniform_convergence.png}
+\end{minipage}
+\caption{Chen 2013 梯度能量的积分误差。}
+\end{figure}
+
+\section{为什么 NIRKPM 与 NSRKPM 无法确定统一的误差大小关系}
+
+令有符号积分误差为 $E_{\mathrm{NIR}}=I_{\mathrm{NIR}}-I$。NSRKPM 的误差可写成
+\begin{equation}
+  E_{\mathrm{NS}}=E_{\mathrm{NIR}}+\Delta_{\mathrm{NS}},
+\end{equation}
+其中
+\begin{equation}
+  \Delta_{\mathrm{NS}}=\sum_I A_I\left[
+  2\bar M_a^I\bm B_I\mathbin{\cdot}\bm B_{I,a}
+  +\bar M_{ab}^I\bm B_{I,a}\mathbin{\cdot}\bm B_{I,b}
+  \right].
+\end{equation}
+虽然二阶矩矩阵通常为半正定，但 $\Delta_{\mathrm{NS}}$ 还包含一阶矩项，而且最终
+比较的是 $|E_{\mathrm{NIR}}+\Delta_{\mathrm{NS}}|$ 与 $|E_{\mathrm{NIR}}|$。
+不存在一般不等式保证
+\begin{equation}
+  |E_{\mathrm{NIR}}+\Delta_{\mathrm{NS}}|
+  \le |E_{\mathrm{NIR}}|
+\end{equation}
+或其反向关系。具体排序由以下因素共同决定：
+\begin{itemize}
+  \item 被积函数及其一、二阶导数在各节点域中的符号和空间分布；
+  \item 均布或非均布网格产生的一阶、二阶几何矩；
+  \item 边界节点域截断；
+  \item NIRKPM 主误差与 NS 修正项之间是同号叠加还是异号抵消；
+  \item 三角频率与均匀节点规则之间可能出现的特殊精确匹配。
+\end{itemize}
+
+本报告的数据直接展示了排序反转：指数函数测试中 NSRKPM 更准确，而两组三角函数
+测试中 NIRKPM 更准确。因此，NSRKPM 的导数乘积项应理解为具有稳定化和一致性作用的
+修正，而不能理解为对任意被积函数都严格减小绝对积分误差的单调校正。
+
+\section{结论}
+
+\begin{enumerate}
+  \item 对一般光滑函数，NIRKPM 与 NSRKPM 在本测试中通常为二阶；NITI-SO 因包含
+  完整二阶 Taylor 项，在非均布网格上表现为约 $3.67$--$3.97$ 阶。
+  \item NIRKPM 与 NSRKPM 的误差阶次可能相同，但误差常数和误差符号依赖被积函数、
+  网格矩及边界截断，故\textbf{无法预先确定二者谁的积分误差更大或更小}。
+  \item 单个均布网格三角函数算例中的机器精度属于特殊频率匹配，不能用于建立方法的
+  普遍优劣排序；非均布网格和多类光滑函数是必要的交叉验证。
+  \item 在本文三组测试中，NITI-SO 的完整二阶公式在非均布网格上始终给出最小的
+  最细网格误差，但这一观察仍是针对当前函数族和节点域构造的数值结论。
+\end{enumerate}
+
+\section*{数据与复现文件}
+
+数值数据分别位于：
+\begin{itemize}
+  \item \texttt{results\_fixed\_integrand\_accuracy/}；
+  \item \texttt{results\_fixed\_integrand\_accuracy\_chen2013/}；
+  \item \texttt{results\_fixed\_integrand\_accuracy\_chen2013\_gradient/}。
+\end{itemize}
+计算与绘图脚本为
+\texttt{analyze\_fixed\_integrand\_accuracy.py}。
+
+\end{document}

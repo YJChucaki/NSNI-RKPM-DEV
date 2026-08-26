@@ -1,0 +1,155 @@
+{
+  "problem": "Chen-Hillman-Ruter scalar Poisson raw-domain operator",
+  "boundary_terms_applied": false,
+  "shared_RK_approximation": true,
+  "grid_sizes": [
+    6,
+    11,
+    21,
+    41
+  ],
+  "mesh_type": "nonuniform",
+  "perturbation_beta": 0.2,
+  "random_seed": 0,
+  "nonuniform_generation": "coarse 6x6 interior nodes independently perturbed in x/y, then nested midpoint refinement",
+  "characteristic_h": "maximum structured-edge nodal spacing",
+  "support_factor": 1.75,
+  "kernel": "paper-tensor-product",
+  "reference_orders": [
+    6,
+    8,
+    10,
+    12
+  ],
+  "reference_matrix": "highest-order ordinary Galerkin matrix",
+  "NITI_definition": "complete first-order Taylor expansion of B_i^T D B_j; includes A_I base and M_x/M_y symmetric derivative terms only",
+  "NITI_SO_definition": "complete second-order Taylor expansion of B_i^T D B_j, including B_,ab endpoint and B_,a/B_,b product terms",
+  "third_derivative_evaluation": {
+    "method": "centered difference of analytical RKPM Hessian",
+    "fixed_support": true,
+    "step_over_h": 1e-06,
+    "mixed_partials_symmetrized": true
+  },
+  "fitted_rates": {
+    "NIRKPM": -0.12216725878735182,
+    "NITI-SO": -0.33418951018021903,
+    "NSRKPM": -0.3024891386013232,
+    "NSRKPMDEV": -0.3024891386013232,
+    "stabilization": -0.27365973830746065,
+    "NITI_correction": 0.5583680490995284,
+    "NITI_SO_second_order": -0.28602807951577125
+  },
+  "details": {
+    "6": {
+      "reference_quadrature_differences": {
+        "delta_6_8": 0.0005119300358901384,
+        "delta_8_10": 0.00031867207884926125,
+        "delta_10_12": 0.00015846529595392686
+      },
+      "reference_frobenius_norm": 6.579450332964194,
+      "reference_II_frobenius_norm": 5.109286379453087,
+      "reference_boundary_related_frobenius_norm": 4.145402197215344,
+      "base_frobenius_norm": 5.400226747316883,
+      "first_order_taylor_frobenius_norm": 1.8452848068133654,
+      "complete_second_order_taylor_frobenius_norm": 9.855399269116997,
+      "stabilization_frobenius_norm": 10.748994747706648,
+      "interior_node_count": 16,
+      "boundary_node_count": 20,
+      "mesh_type": "nonuniform",
+      "nominal_h": 0.4,
+      "characteristic_h": 0.515328445959241,
+      "perturbation_beta": 0.2,
+      "random_seed": 0
+    },
+    "11": {
+      "reference_quadrature_differences": {
+        "delta_6_8": 0.0008237973122229768,
+        "delta_8_10": 0.00027719350651236136,
+        "delta_10_12": 0.00014185095556454522
+      },
+      "reference_frobenius_norm": 12.548527510976722,
+      "reference_II_frobenius_norm": 11.074835129318343,
+      "reference_boundary_related_frobenius_norm": 5.900302496665405,
+      "base_frobenius_norm": 9.166568288513309,
+      "first_order_taylor_frobenius_norm": 2.4393036621623816,
+      "complete_second_order_taylor_frobenius_norm": 25.394904482374002,
+      "stabilization_frobenius_norm": 27.624411903865596,
+      "interior_node_count": 81,
+      "boundary_node_count": 40,
+      "mesh_type": "nonuniform",
+      "nominal_h": 0.2,
+      "characteristic_h": 0.2576642229796205,
+      "perturbation_beta": 0.2,
+      "random_seed": 0
+    },
+    "21": {
+      "reference_quadrature_differences": {
+        "delta_6_8": 0.0015557742687566816,
+        "delta_8_10": 0.00032301861550977905,
+        "delta_10_12": 0.00015380998668441072
+      },
+      "reference_frobenius_norm": 24.595976358391226,
+      "reference_II_frobenius_norm": 23.111434254423045,
+      "reference_boundary_related_frobenius_norm": 8.415679397768265,
+      "base_frobenius_norm": 16.490390582825643,
+      "first_order_taylor_frobenius_norm": 3.1568835866287364,
+      "complete_second_order_taylor_frobenius_norm": 60.478539832697344,
+      "stabilization_frobenius_norm": 64.8878589867051,
+      "interior_node_count": 361,
+      "boundary_node_count": 80,
+      "mesh_type": "nonuniform",
+      "nominal_h": 0.1,
+      "characteristic_h": 0.12883211148981025,
+      "perturbation_beta": 0.2,
+      "random_seed": 0
+    },
+    "41": {
+      "reference_quadrature_differences": {
+        "delta_6_8": 0.0016582844336706717,
+        "delta_8_10": 0.00033442386741812206,
+        "delta_10_12": 0.00015537246655746308
+      },
+      "reference_frobenius_norm": 48.6991735521469,
+      "reference_II_frobenius_norm": 47.20816720652592,
+      "reference_boundary_related_frobenius_norm": 11.958196087320816,
+      "base_frobenius_norm": 31.027145056680816,
+      "first_order_taylor_frobenius_norm": 4.317209721882219,
+      "complete_second_order_taylor_frobenius_norm": 132.3798350258584,
+      "stabilization_frobenius_norm": 140.96114771120352,
+      "interior_node_count": 1521,
+      "boundary_node_count": 160,
+      "mesh_type": "nonuniform",
+      "nominal_h": 0.05,
+      "characteristic_h": 0.06441605574490519,
+      "perturbation_beta": 0.2,
+      "random_seed": 0
+    }
+  },
+  "conclusions": [
+    "On the nonuniform nodal grid, the direct nodal integration operator is closer to the high-order Galerkin reference than the fully stabilized NSRKPM operator. This does not by itself indicate an implementation error because stabilization is not part of the standard Galerkin reference operator.",
+    "The Frobenius operator deviation is dominated by the interior-interior block, not by boundary-related entries.",
+    "The stabilization-to-reference Frobenius ratio does not decrease over these four fixed-support-ratio grids; it approaches a nonzero local-stencil perturbation rather than vanishing.",
+    "NSRKPM and NSRKPMDEV are numerically identical for this scalar Poisson problem, as expected.",
+    "On the finest grid, the NITI-SO full-matrix deviation lies between NIRKPM and NSRKPM: its complete second-order terms improve on the NSRKPM second-moment operator, but not on the NIRKPM Frobenius deviation."
+  ],
+  "energy_form_fitted_rates": {
+    "sin(pi*x)sin(pi*y)": {
+      "NIRKPM": 2.053531802679039,
+      "NITI-SO": 1.7673457194301956,
+      "NSRKPM": 1.835500078786161,
+      "NSRKPMDEV": 1.835500078786161
+    },
+    "sin(2pi*x)sin(pi*y)": {
+      "NIRKPM": 2.0006303654813062,
+      "NITI-SO": 1.857051426463942,
+      "NSRKPM": 1.8744360297860605,
+      "NSRKPMDEV": 1.8744360297860605
+    },
+    "sin(pi*x)sin(2pi*y)": {
+      "NIRKPM": 2.0619738363852194,
+      "NITI-SO": 2.053295957196405,
+      "NSRKPM": 2.0136394190295914,
+      "NSRKPMDEV": 2.0136394190295914
+    }
+  }
+}

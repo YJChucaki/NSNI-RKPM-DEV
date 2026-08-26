@@ -17,11 +17,23 @@
     12
   ],
   "reference_matrix": "highest-order ordinary Galerkin matrix",
+  "NITI_definition": "complete first-order Taylor expansion of B_i^T D B_j; includes A_I base and M_x/M_y symmetric derivative terms only",
+  "NITI_SO_definition": "complete second-order Taylor expansion of B_i^T D B_j, including B_,ab endpoint and B_,a/B_,b product terms",
+  "third_derivative_evaluation": {
+    "method": "centered difference of analytical RKPM Hessian",
+    "fixed_support": true,
+    "step_over_h": 1e-06,
+    "mixed_partials_symmetrized": true
+  },
   "fitted_rates": {
     "NIRKPM": -0.12523463002543972,
+    "NITI": -0.13229567796386787,
+    "NITI-SO": -0.10778393833861612,
     "NSRKPM": -0.07363304194330905,
     "NSRKPMDEV": -0.07363304194330905,
-    "stabilization": -0.12020036815127166
+    "stabilization": -0.12020036815127166,
+    "NITI_correction": 0.5578275182020239,
+    "NITI_SO_second_order": -0.12404553198554438
   },
   "details": {
     "6": {
@@ -34,6 +46,8 @@
       "reference_II_frobenius_norm": 4.780187191023094,
       "reference_boundary_related_frobenius_norm": 4.0476991863195675,
       "base_frobenius_norm": 5.099230369589186,
+      "first_order_taylor_frobenius_norm": 1.035093149092865,
+      "complete_second_order_taylor_frobenius_norm": 5.634074982759333,
       "stabilization_frobenius_norm": 6.25818895308095,
       "interior_node_count": 16,
       "boundary_node_count": 20
@@ -48,6 +62,8 @@
       "reference_II_frobenius_norm": 10.461588303375441,
       "reference_boundary_related_frobenius_norm": 5.86132516952584,
       "base_frobenius_norm": 8.79704751745413,
+      "first_order_taylor_frobenius_norm": 1.3165437956890575,
+      "complete_second_order_taylor_frobenius_norm": 12.578678415840717,
       "stabilization_frobenius_norm": 13.90028936603276,
       "interior_node_count": 81,
       "boundary_node_count": 40
@@ -62,6 +78,8 @@
       "reference_II_frobenius_norm": 21.831190477372207,
       "reference_boundary_related_frobenius_norm": 8.384370031367132,
       "base_frobenius_norm": 15.9837961609466,
+      "first_order_taylor_frobenius_norm": 1.748435598843755,
+      "complete_second_order_taylor_frobenius_norm": 26.382024990865172,
       "stabilization_frobenius_norm": 29.093228386097948,
       "interior_node_count": 361,
       "boundary_node_count": 80
@@ -76,6 +94,8 @@
       "reference_II_frobenius_norm": 44.57331087830935,
       "reference_boundary_related_frobenius_norm": 11.924039457450174,
       "base_frobenius_norm": 30.21517417720971,
+      "first_order_taylor_frobenius_norm": 2.388410768267801,
+      "complete_second_order_taylor_frobenius_norm": 53.95272926971166,
       "stabilization_frobenius_norm": 59.44054487323529,
       "interior_node_count": 1521,
       "boundary_node_count": 160
@@ -85,6 +105,7 @@
     "On the uniform nodal grid, the direct nodal integration operator is closer to the high-order Galerkin reference than the fully stabilized NSRKPM operator. This does not by itself indicate an implementation error because stabilization is not part of the standard Galerkin reference operator.",
     "The Frobenius operator deviation is dominated by the interior-interior block, not by boundary-related entries.",
     "The stabilization-to-reference Frobenius ratio does not decrease over these four fixed-support-ratio grids; it approaches a nonzero local-stencil perturbation rather than vanishing.",
-    "NSRKPM and NSRKPMDEV are numerically identical for this scalar Poisson problem, as expected."
+    "NSRKPM and NSRKPMDEV are numerically identical for this scalar Poisson problem, as expected.",
+    "On the finest grid, the NITI-SO full-matrix deviation lies between NITI and NSRKPM: the complete second-order endpoint terms improve on the NSRKPM second-moment operator, but not on the NITI/NIRKPM Frobenius deviation."
   ]
 }
