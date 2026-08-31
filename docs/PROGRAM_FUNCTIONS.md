@@ -191,14 +191,14 @@ venv/bin/python cook_membrane_updated_lagrangian/run_cook_membrane_ul.py \
 
 ## 6. Updated-Lagrangian 三维 punch
 
-### 6.1 半结构与参数
+### 6.1 全结构与参数
 
-- 模型：`x>=0` 的 `1/2` 结构；
+- 模型：`[-1,1]×[-1,1]×[-0.5,0.5] mm` 全结构；
 - 材料：Punch Neo-Hookean；
 - 方法：`NIRKPM`、`NSRKPM`、`NSRKPMDEV`；
 - 目标网格：full level `4、8、12、16`；
 - 目标荷载：`80、160、240、320 MPa`；
-- 主结果：`results_half_ul_recomputed_20260817/`。
+- 默认结果：`punch_updated_lagrangian_full/results_full_ul/`；2026-08-28 的 48 个原始批量结果归档在 `results_full_ul_multilevel_multiload_20260828/`。
 
 ### 6.2 三方法多进程计算
 
@@ -206,41 +206,57 @@ venv/bin/python cook_membrane_updated_lagrangian/run_cook_membrane_ul.py \
 
 ```bash
 venv/bin/python \
-  punch_updated_lagrangian_half/run_punch_half_ul.py \
+  punch_updated_lagrangian_full/run_punch_full_ul.py \
   --methods NIRKPM,NSRKPM,NSRKPMDEV \
   --levels 4,8,12,16 --pressures 80,160,240,320 \
-  --workers 3 --boundary-enforcement penalty \
+  --workers 3 --assembly-backend numba --assembly-threads 0 \
+  --boundary-enforcement penalty \
   --resume-existing \
   --output-root \
-  punch_updated_lagrangian_half/results_half_ul_recomputed_20260817
+  punch_updated_lagrangian_full/results_full_ul
 ```
 
-并行原则：不同方法/网格组并行，同组压力顺序续算。`--workers 3` 通常适合三方法并行；继续增加进程会增加内存占用，而且单个大算例不会因此自动拆分到多核。
+并行原则：不同方法/网格组可由 `--workers` 并行，同组压力顺序续算。每个 `(method, level)` 只初始化一次 geometry、assembler、boundary 和单位载荷。`--assembly-backend numba` 在单个组内按积分点并行；`--assembly-threads 0` 会在多个进程之间分配可用核数。避免把 `--workers` 和 `--assembly-threads` 都设置为 CPU 总核数，否则会发生超额并行。
 
-### 6.3 断点续算
+### 6.3 组装与材料性能路径
 
-保留原输出目录并再次加入 `--resume-existing`。程序只会复用同时具有 `summary.json` 和 `displacement_coefficients_mm.txt` 的完整算例。不要手工创建空 summary 来绕过计算。
+三维 punch 组装器在初始化时预建局部自由度映射和 3×3 BSR 稀疏矩阵拓扑；后续 Newton 迭代只更新连续 BSR 数值块。对 Punch Neo-Hookean，解析 `dD/dE` 已替换稳定化切线中的差分三阶导数，外部调用接口仍保留 `tangent_derivative(F, channel, relative_step)`。
 
-### 6.4 不重新求解的 surface 云图重绘
+Numba 后端将支持域、梯度、Hessian 打包为连续数组，并行计算积分点响应和局部切线；每个 chunk 先写线程私有缓冲，再归并到残量和 BSR 数值。`--assembly-chunk-size` 控制单个并行工作缓冲的积分点数，默认 `64`；通常先选择 Numba 后端和合理线程数，再考虑增大进程数。
+
+### 6.4 断点续算
+
+保留原输出目录并再次加入 `--resume-existing`。程序只会考虑同时具有 `summary.json` 和 `displacement_coefficients_mm.txt` 的完整算例；默认还会在复用前执行积分点外 `J` 与切线稳定性验收。未通过的旧状态不会作为下一荷载初值。不要手工创建空 summary 来绕过计算。
+
+### 6.5 状态有效性与稳定性验收
+
+Newton 残差收敛后，程序默认执行两项独立验收：
+
+- `--offgrid-jacobian-check`：在节点中心控制体的全部棱点计算 `det(F)`，其中各坐标均取相邻节点中点的子集也覆盖节点间子单元中心；默认要求严格大于 `--minimum-offgrid-jacobian=1e-8`；
+- `--tangent-stability-check`：对施加直接或罚边界约束后的切线，采用稀疏 shift-invert Lanczos 提取零点附近特征值；低于 `-1e-6` 的模态默认判为不稳定，可用 `--stability-eigenvalue-tolerance` 调整。
+
+通过验收的 `summary.json` 包含 `state_validation_passed`、积分点外最小 `J`、对应坐标、采样数和零点附近切线特征值。失败状态只写诊断 JSON 与拒绝位移系数，不写新的已接受 summary。`--no-offgrid-jacobian-check`、`--no-tangent-stability-check` 仅用于受控诊断。
+
+### 6.6 不重新求解的 surface 云图重绘
 
 ```bash
 venv/bin/python \
-  punch_updated_lagrangian_half/run_punch_half_ul.py \
+  punch_updated_lagrangian_full/run_punch_full_ul.py \
   --replot-existing --levels 4,8,12,16 \
   --output-root \
-  punch_updated_lagrangian_half/results_half_ul_recomputed_20260817
+  punch_updated_lagrangian_full/results_full_ul
 ```
 
 位移和压力绘制在变形后的六个外表面；每个算例独立计算 colorbar 范围。该命令只读取现有结果，不进行 Newton 求解。
 
-### 6.5 不重新求解的 VTK 导出
+### 6.7 不重新求解的 VTK 导出
 
 ```bash
 venv/bin/python \
-  punch_updated_lagrangian_half/run_punch_half_ul.py \
+  punch_updated_lagrangian_full/run_punch_full_ul.py \
   --export-vtk-existing --levels 4,8,12,16 \
   --output-root \
-  punch_updated_lagrangian_half/results_half_ul_recomputed_20260817
+  punch_updated_lagrangian_full/results_full_ul
 ```
 
 每个算例生成：
@@ -251,19 +267,19 @@ displacement_pressure_fields.vtk
 
 VTK 是 `STRUCTURED_GRID`，包含 `displacement`、`displacement_magnitude`、`hydrostatic_pressure` 和 `stress`。同时保存 `surface_cauchy_stress_mpa.txt`，六分量顺序为 `xx, yy, zz, xy, yz, zx`。
 
-### 6.6 汇总与收敛图
+### 6.8 汇总与收敛图
 
 ```bash
 venv/bin/python \
-  punch_updated_lagrangian_half/summarize_punch_results.py \
-  punch_updated_lagrangian_half/results_half_ul_recomputed_20260817 \
+  punch_updated_lagrangian_full/summarize_punch_results.py \
+  punch_updated_lagrangian_full/results_full_ul \
   --levels 4,8,12,16
 
 venv/bin/python \
-  punch_updated_lagrangian_half/plot_level_convergence.py
+  punch_updated_lagrangian_full/plot_level_convergence.py
 ```
 
-汇总脚本只读取所选 level 的 `summary.json`。level 16 的 12 个算例已全部完成并纳入默认汇总；若只关心 `4/8/12`，可把 `--levels` 改为 `4,8,12`。
+汇总脚本只读取所选 level 的 `summary.json`。对需要同时呈现状态验收和 Figure-28 视觉参考值的比较，使用 `plot_validated_reference_comparison.py`；该参考值用于趋势对照，不应作为严格误差收敛阶。当前展示版可通过 `--omit-from-comparison NIRKPM:240` 移除指定方法/荷载的点，而不会删除原始算例。
 
 ## 7. Updated-Lagrangian 方柱扭转
 
@@ -393,7 +409,7 @@ venv/bin/python -m unittest \
   tests.test_updated_lagrangian \
   tests.test_updated_lagrangian_3d \
   tests.test_cook_membrane_updated_lagrangian \
-  tests.test_punch_half_ul \
+  tests.test_punch_full_ul \
   tests.test_twist_updated_lagrangian
 ```
 

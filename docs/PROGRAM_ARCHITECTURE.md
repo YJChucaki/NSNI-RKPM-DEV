@@ -23,7 +23,7 @@ NSNI-RKPM-DEV/
 ├── cook_membrane_hyperelastic/       # TL Cook membrane
 ├── cook_membrane_updated_lagrangian/ # UL Cook membrane
 ├── punch_hyperelastic/          # 原 TL 三维 punch
-├── punch_updated_lagrangian_half/ # UL 三维 punch 1/2 模型
+├── punch_updated_lagrangian_full/ # UL 三维 punch 全模型
 ├── twist_updated_lagrangian/     # UL 方柱 360° 扭转及逐步 VTK/PVD 导出
 ├── tests/                            # 超弹性、UL、Cook、punch 等核心测试
 └── docs/                             # 进度、架构和功能维护文档
@@ -46,7 +46,7 @@ TL 公共核心位于 `common/hyperelastic/`，应用包括：
 UL 公共核心位于 `common/updated_lagrangian/`，应用包括：
 
 - `cook_membrane_updated_lagrangian/`；
-- `punch_updated_lagrangian_half/`；
+- `punch_updated_lagrangian_full/`；
 - `twist_updated_lagrangian/`。
 
 UL 在每次 Newton 迭代更新当前构形空间梯度，内部残量以 Cauchy 应力和当前体积表达。
@@ -170,17 +170,17 @@ UL Cook 输出默认进入 `cook_membrane_updated_lagrangian/results_updated_lag
 
 ### 7.1 几何和离散
 
-`PunchHalfUpdatedGeometry` 派生自 `RKPM3DBase`，重写半结构网格、中心积分胞和问题边界。full level `L` 对应半模型网格：
+`PunchFullUpdatedGeometry` 派生自 `RKPM3DBase`，重写全结构网格、中心积分胞和问题边界。level `L` 对应全模型网格：
 
 ```text
-(L/2+1) × (L+1) × (L/2+1)
+(L+1) × (L+1) × (L/2+1)
 ```
 
-例如 level 12 为 `7×13×7=637` 个节点。
+例如 level 12 为 `13×13×7=1183` 个节点。模型域为 `[-1,1]×[-1,1]×[-0.5,0.5] mm`，不施加 `x=0` 对称约束。
 
 ### 7.2 进程级并行
 
-`run_punch_half_ul.py` 使用 `ProcessPoolExecutor`：
+`run_punch_full_ul.py` 使用 `ProcessPoolExecutor`：
 
 ```text
 调度器
@@ -196,7 +196,15 @@ UL Cook 输出默认进入 `cook_membrane_updated_lagrangian/results_updated_lag
 - `spawn` 上下文避免继承不安全的数值库线程状态；
 - `--resume-existing` 从完整的 summary 和位移系数恢复。
 
-### 7.3 后处理数据流
+### 7.3 组装缓存与编译内核
+
+每个 `(method, level)` 的 `PunchMethodLevelContext` 在压力序列开始前一次性构造，持有几何、材料、`UpdatedLagrangianRKPMAssembler`、边界数据和单位压力载荷。Newton 与续算只替换位移系数和荷载倍率，不重复计算支持域、局部自由度或边界映射。
+
+`UpdatedLagrangianRKPMAssembler` 初始化时预计算每个积分点的局部自由度，并建立全局 3×3 BSR 块拓扑及其块索引。组装时残量使用连续 NumPy 数组；需要切线时仅将预分配的 BSR `data` 清零并写入新数值，而不是在迭代中构造 Python 三元组列表或重新排序稀疏结构。
+
+对三维 Punch Neo-Hookean，`common/updated_lagrangian/numba_punch.py` 提供可选 Numba 后端：支持域、梯度和 Hessian 被打包为连续数组，积分点按 chunk 并行，内核使用线程私有局部缓冲区，再由 Python 层进行确定性归并。进程级并行和内核线程数分别由 `--workers` 与 `--assembly-threads` 控制；前者适合不同 `(method, level)` 组，后者加速单个大组装，不能同时无限增大。
+
+### 7.4 后处理数据流
 
 ```text
 积分点位移/应力/J
@@ -212,6 +220,8 @@ UL Cook 输出默认进入 `cook_membrane_updated_lagrangian/results_updated_lag
         ├── 变形外表面 PNG（各自 colorbar）
         └── 参考 STRUCTURED_GRID VTK 点字段
 ```
+
+Newton 离散残差达到容限后、进入上述后处理之前，还有一层状态验收：控制体棱点及节点间子单元中心的 `det(F)` 必须为正，约束切线的零点附近谱不得出现超过容限的负值。失败状态不会进入已接受的 summary、云图、VTK 或后续荷载的初值数据流；诊断数据单独保存以供复核。
 
 PNG 使用 `nodes + displacement` 作为绘图表面；VTK 使用参考节点作为 `POINTS`，并保存位移矢量，以便 ParaView 正确执行 `Warp By Vector`。
 
@@ -277,7 +287,7 @@ twist 还应保存 `load_step_fields.npz`。存在该归档时，`vtk_load_steps
 - `test_updated_lagrangian.py`：二维材料、空间残量、稳定化和方向切线；
 - `test_updated_lagrangian_3d.py`：三维材料、偏量投影和三维组装切线；
 - `test_cook_membrane_updated_lagrangian.py`：Cook 几何、载荷和边界；
-- `test_punch_half_ul.py`：半模型体积、RKPM 再现、载荷合力、边界、并行分组、压力/张量投影和 common VTK 写出。
+- `test_punch_full_ul.py`：全模型体积、RKPM 再现、载荷合力、边界、并行分组、压力/张量投影和 common VTK 写出。
 - `test_twist_updated_lagrangian.py`：方柱几何、360° 顶面位移、非齐次直接边界求解器路径，以及逐步场 NPZ/VTK/PVD 的往返校验。正式 twist 算例本身使用罚约束。
 
 旧二维和三维小变形测试分别保留在各算例目录。2026-08-20 实测总基线为 108 项测试，全部通过。
@@ -289,7 +299,7 @@ twist 还应保存 `load_step_fields.npz`。存在该归档时，`vtk_load_steps
 | `common/updated_lagrangian/material.py` | 二维/三维材料测试、Cook、punch |
 | `common/updated_lagrangian/assembly.py` | 方向切线、Newton 收敛、最小 `J` |
 | `common/updated_lagrangian/newton.py` | 所有 UL 算例的残差历史和载荷续算 |
-| `rkpm3d_common.py` | 三维小变形测试和 punch 半模型 |
+| `rkpm3d_common.py` | 三维小变形测试和 punch 全模型几何基类 |
 | `write_rkpm_vtk.py` | 旧三维块、punch 和 twist 时间序列 VTK |
 | `export_twist_vtk_series.py` | twist NPZ schema、manifest、PVD 和所有逐步 VTK |
 | Cook/punch/twist 应用脚本 | 对应算例、汇总脚本和结果 schema |

@@ -1,6 +1,6 @@
 # NSNI-RKPM-DEV 开发进度与交接记录
 
-> 状态快照：2026-08-20。本文记录当前工作区中已经实现、实测和归档的内容，作为后续开发的接续基线。仓库中未提交或被忽略的结果文件也可能属于有效工作成果，维护前不要批量删除。
+> 状态快照：2026-08-31。本文记录当前工作区中已经实现、实测和归档的内容，作为后续开发的接续基线。仓库中未提交或被忽略的结果文件也可能属于有效工作成果，维护前不要批量删除。
 
 三维 punch 的 level 16 补算已经完成；历史命令和核验记录仍保留在 [`PUNCH_LEVEL16_HANDOVER.md`](PUNCH_LEVEL16_HANDOVER.md)。当前没有正在运行的正式长时计算。下一项需要人工决定的长任务，是是否重新计算三种 `5×5×30` twist 正式算例，以补齐逐荷载步 VTK 时间序列。
 
@@ -50,22 +50,15 @@ UL 实现没有覆盖或改写 TL 实现。Cook membrane 和三维 punch 均使�
 - [x] 位移和压力使用外表面 `surface` 绘制；每个方法/算例独立归一化 colorbar。
 - [x] 保存 Newton CSV、位移、积分压力、Cauchy 应力、Jacobian、summary 和对比图。
 
-### 2.3 三维近不可压缩 punch 半结构
+### 2.3 三维近不可压缩 punch 全结构
 
-- [x] 新建 `punch_updated_lagrangian_half/`，保留 `punch_hyperelastic/` 中的原 TL 程序。
-- [x] 建立 `x>=0` 的 `1/2` 对称模型：`[0,1]×[-1,1]×[-0.5,0.5] mm`。
-- [x] 对称面 `x=0` 施加 `u_x=0`，并实现上下表面约束及顶面局部 punch 压力。
-- [x] 使用 Punch Neo-Hookean 参数 `mu=80.194 MPa`、`kappa=400889.806 MPa`。
-- [x] 完成三种方法、full level `4/8/12/16`、压力 `80/160/240/320 MPa` 的 48 个目标算例。
-- [x] 三种方法可由三个独立进程并行；同一方法和网格的荷载保持顺序续算。
-- [x] 支持 `--resume-existing`，中断后可复用已完成压力级并继续缺失算例。
-- [x] level 16 曾因 NIRKPM 320 MPa 在近不可压高压区收敛缓慢而暂停，现已补算完成（12 个算例），全部进入汇总、对比图和 VTK 批量导出。
-- [x] 压缩率、四荷载对比图、网格收敛图和 Newton 残差图已经归档。
-- [x] 位移与压力云图使用变形后的六个外表面，不再使用 point scatter。
-- [x] 云图视角已调整为斜视 punch 区域；每个算例使用自己的 colorbar 范围。
-- [x] 压力定义为 `p=-tr(sigma)/3`。边界节点先投影到最近积分层，再三线性插值，避免近不可压缩压力外推峰值。
-- [x] 对 NSRKPMDEV level 12 高荷载结果做过独立重算；与原值一致，确认 level 8 到 level 12 的轻微下降是可复现的离散非单调性。
-- [x] 48 个算例均生成 `displacement_pressure_fields.vtk`，并由 `common/write_rkpm_vtk.py` 校验。
+- [x] 活动实现为 `punch_updated_lagrangian_full/run_punch_full_ul.py`；计算域为 `[-1,1]×[-1,1]×[-0.5,0.5] mm`，不使用 `x=0` 对称约束，punch 加载面积为 `1 mm²`。
+- [x] 使用 Punch Neo-Hookean 参数 `mu=80.194 MPa`、`kappa=400889.806 MPa`；`UpdatedLagrangianPunchNeoHookean` 已提供总切线和 NSRKPMDEV 稳定化通道的解析三阶导数，仍保持既有材料接口。
+- [x] 完成 `NIRKPM`、`NSRKPM`、`NSRKPMDEV`，level `4/8/12/16`，压力 `80/160/240/320 MPa` 的 48 个原始全模型算例；同一 `(method, level)` 复用 geometry、assembler、boundary 和单位载荷，压力序列保持续算。
+- [x] 组装器在初始化时建立局部自由度映射和 3×3 BSR 块稀疏拓扑；Newton 迭代仅清零并更新块数值。Punch 专用 Numba 内核使用连续数组、积分点并行和分块归并，避免 Python `rows/columns/values` 热路径。
+- [x] `--resume-existing` 只复用完整且通过状态验收的状态；`--replot-existing` 与 `--export-vtk-existing` 可不重新 Newton 求解而重建云图和 VTK。
+- [x] Newton 收敛后增加积分点外 `det(F)` 检查和约束切线近零特征值检查；失败状态保留诊断而不进入已接受的续算路径。
+- [x] 位移与压力云图使用变形后的六个外表面；压力定义为 `p=-tr(sigma)/3`，边界节点由最近积分层三线性投影得到。48 个原始算例均可导出由 `common/write_rkpm_vtk.py` 写出的 `displacement_pressure_fields.vtk`。
 
 ### 2.4 三维方柱 360° 扭转逐步场输出
 
@@ -82,21 +75,21 @@ UL 实现没有覆盖或改写 TL 实现。Cook membrane 和三维 punch 均使�
 
 ## 3. 已归档的三维 punch 结果
 
-主结果目录为：
+原始批量结果目录为：
 
 ```text
-punch_updated_lagrangian_half/results_half_ul_recomputed_20260817/
+punch_updated_lagrangian_full/results_full_ul_multilevel_multiload_20260828/
 ```
 
-其中包含 48 个算例目录、统一 CSV、PNG/PDF 对比图和中文结果说明。数值质量摘要如下：
+其中包含 48 个算例目录、Newton 历史、节点/积分点场、VTK 和基础汇总图。原始 Newton 收敛不等同于状态验收通过：后续审计结果分别保存在 `results_full_ul_nirkpm_revalidated_20260831/` 和比较输出目录中。收敛图中的 Figure-28 数值是视觉参考值，适合比较压缩率趋势，不应解读为严格的参考解误差收敛阶。
 
-- 48 个目标算例（level 4/8/12/16）全部完成；
-- 最大最终相对残差约 `8.193e-9`；
-- 全部积分点 `J` 范围约为 `0.983777～1.001834`，无翻转构形；
-- 最大边界位移误差约 `7.717e-8 mm`；
-- 自适应加载共记录 25 个拒绝步（其中 19 个来自 NIRKPM level 16 320 MPa），均在减小增量后正常收敛；
-- NSRKPM 近不可压缩锁死明显，NIRKPM 和 NSRKPMDEV 给出更合理的压缩响应；
-- level 12 独立复核目录为 `results_half_ul_level12_nsdev_verification_20260817/`。
+当前用于展示的单图比较输出为：
+
+```text
+punch_updated_lagrangian_full/results_reference_comparison_no_nirkpm_p240_20260831/
+```
+
+该图按用户指定的展示规则移除了 NIRKPM 在 240 MPa 的点；这不删除原始算例，也不改变保存的数值状态。
 
 每个目标算例的 VTK 同时包含：
 
