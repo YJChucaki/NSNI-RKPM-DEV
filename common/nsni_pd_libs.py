@@ -7,7 +7,7 @@ linearized elasticity -- together with several derived peridynamic (PD)
 variants (``PD``, ``NSCPD``, ``BAPD``, ``BAPDSYM``, ``NSCPDDEV``).
 
 The modern RKPM solvers (``NIRKPM``, ``NSRKPM``, ``NSRKPMDEV``,
-``NSRKPMstab``) live in
+``NSRKPMDEV_PPS``, ``NSRKPMstab``) live in
 ``sin-cos/`` and are imported lazily through the module-level ``__getattr__``
 at the bottom of this file, which avoids a circular import while keeping the
 ``import nsni_pd_libs as ns`` idiom used by every example script.
@@ -3329,7 +3329,8 @@ def plot_disp_from_data(base_name, nn, k, figname, scale=1, figsize=(9,9), marke
 
 def __getattr__(name):
     """Load optional solver implementations without a circular import."""
-    if name in ('NSRKPMDEV', 'NIRKPM', 'NSRKPM', 'NSRKPMstab'):
+    if name in ('NSRKPMDEV', 'NSRKPMDEV_PPS', 'NIRKPM', 'NSRKPM',
+                'NSRKPMstab'):
         from pathlib import Path
         solver_dir = str(Path(__file__).resolve().parent.parent/"sin-cos")
         if solver_dir not in sys.path:
@@ -3337,6 +3338,9 @@ def __getattr__(name):
         if name == 'NSRKPMDEV':
             from nsrkpmdev import NSRKPMDEV
             return NSRKPMDEV
+        if name == 'NSRKPMDEV_PPS':
+            from nsrkpmdev_pps import NSRKPMDEV_PPS
+            return NSRKPMDEV_PPS
         if name == 'NIRKPM':
             from nirkpm import NIRKPM
             return NIRKPM

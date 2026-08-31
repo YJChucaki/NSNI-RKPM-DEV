@@ -1,4 +1,4 @@
-"""Standard RKPM nodal integration with deviatoric-only NSNI stabilization."""
+"""RKPM nodal integration with deviatoric and pressure-projection stabilization."""
 
 import numpy as np
 import scipy.spatial
@@ -13,13 +13,16 @@ from nsni_pd_libs import QSsolver2D
 
 
 class NSRKPMDEV(QSsolver2D):
-    """Symmetric Galerkin RKPM with NSNI stabilization of deviatoric strain.
+    """Symmetric Galerkin RKPM with two complementary stabilization terms.
 
     The base nodal-integration term uses the complete plane-strain material
-    matrix.  Stabilization terms contain only ``C_dev`` so they do not add
-    artificial volumetric stiffness.  The exact RKPM Hessian is used by
-    default; the two-stage implicit-gradient form remains available through
-    ``Gradient_mode='implicit'`` for controlled comparisons.
+    matrix.  The Taylor/NSNI term contains only ``C_dev`` so it does not add
+    artificial volumetric stiffness.  For small-strain linear elasticity, a
+    pressure-projection term additionally penalizes the part of the nodal
+    pressure that is not reproduced by the RKPM shape operator.  The exact
+    RKPM Hessian is used by default; the two-stage implicit-gradient form
+    remains available through ``Gradient_mode='implicit'`` for controlled
+    comparisons.
     """
 
     def __init__(self, square_length_x_negative, square_length_x_positive,
@@ -34,7 +37,8 @@ class NSRKPMDEV(QSsolver2D):
                  Convergence_criterion=1e-8, Max_solver_iterations=1,
                  order_of_accuracy=1, Steps_btw_jacobian_eval=1,
                  Use_linearized_model=True, Stabilization_scale=1.0,
-                 Gradient_mode='explicit', Kernel_geometry='radial'):
+                 Gradient_mode='explicit', Kernel_geometry='radial',
+                 Pressure_projection_scale=0.0):
         super().__init__(
             square_length_x_negative, square_length_x_positive,
             square_length_y_negative, square_length_y_positive,
@@ -50,6 +54,9 @@ class NSRKPMDEV(QSsolver2D):
             raise ValueError('NSRKPMDEV supports linear or quadratic RKPM bases.')
         if Stabilization_scale < 0:
             raise ValueError('Stabilization_scale must be non-negative.')
+        if Pressure_projection_scale < 0:
+            raise ValueError(
+                'Pressure_projection_scale must be non-negative.')
         if Gradient_mode not in ('implicit', 'explicit'):
             raise ValueError("Gradient_mode must be 'implicit' or 'explicit'.")
         if Kernel_geometry not in ('radial', 'tensor-product'):
@@ -57,6 +64,7 @@ class NSRKPMDEV(QSsolver2D):
                 "Kernel_geometry must be 'radial' or 'tensor-product'.")
         self.N_order = order_of_accuracy
         self.stabilization_scale = Stabilization_scale
+        self.pressure_projection_scale = Pressure_projection_scale
         self.gradient_mode = Gradient_mode
         self.kernel_geometry = Kernel_geometry
 
@@ -452,6 +460,67 @@ class NSRKPMDEV(QSsolver2D):
             (values, (rows, columns)),
             shape=(3*self.num_nodes, 2*self.num_nodes)).tocsr()
 
+    def _global_scalar_shape_matrix(self):
+        """Return ``P`` with ``(P q)_I = sum_J Phi_J(x_I) q_J``."""
+        rows, columns, values = [], [], []
+        for node, support in enumerate(self.rkpm_supports):
+            rows.extend(np.full(support.size, node, dtype=int))
+            columns.extend(support)
+            values.extend(self.rkpm_shape[node])
+        return coo_matrix(
+            (values, (rows, columns)),
+            shape=(self.num_nodes, self.num_nodes)).tocsr()
+
+    def _global_volumetric_strain_matrix(self):
+        """Return ``D`` such that the nodal small-strain trace is ``D @ u``."""
+        rows, columns, values = [], [], []
+        for node, support in enumerate(self.rkpm_supports):
+            gradient = self.rkpm_gradient[node]
+            rows.extend(np.full(support.size, node, dtype=int))
+            columns.extend(2*support)
+            values.extend(gradient[:, 0])
+            rows.extend(np.full(support.size, node, dtype=int))
+            columns.extend(2*support+1)
+            values.extend(gradient[:, 1])
+        return coo_matrix(
+            (values, (rows, columns)),
+            shape=(self.num_nodes, 2*self.num_nodes)).tocsr()
+
+    def _pressure_projection_stabilization_stiffness(self, bulk):
+        """Assemble the linear small-strain pressure-projection stiffness.
+
+        With ``p = K D u`` and the RKPM projection matrix ``P``, the pressure
+        fluctuation is ``Delta p = K (I-P) D u``.  The implementation follows
+
+        ``K_s = G.T diag(tau_I V_I) G``,
+        ``G = K (I-P) D``, and ``tau_I = alpha h_I**2/K``.
+
+        In two dimensions the local length is defined from the clipped nodal
+        integration cell by ``h_I**2 = V_I``.  Non-integration (ghost) rows
+        receive zero weight while their displacement coefficients may still
+        enter the pressure reconstruction through RKPM supports.
+        """
+        if not np.isfinite(bulk) or bulk <= 0.0:
+            raise ValueError(
+                'Pressure projection requires a positive finite bulk modulus.')
+
+        shape_operator = self._global_scalar_shape_matrix()
+        divergence_operator = self._global_volumetric_strain_matrix()
+        fluctuation_operator = (
+            eye(self.num_nodes, format='csr')-shape_operator)
+        pressure_operator = bulk*(fluctuation_operator @ divergence_operator)
+
+        h_squared = np.zeros(self.num_nodes)
+        h_squared[self.integration_node_ind] = (
+            self.integration_volume[self.integration_node_ind])
+        tau = self.pressure_projection_scale*h_squared/bulk
+        weights = tau*self.integration_volume
+        stiffness = pressure_operator.T @ diags(weights) @ pressure_operator
+
+        self.pressure_projection_operator = pressure_operator.tocsr()
+        self.pressure_projection_tau = tau
+        return stiffness.tocsr()
+
     def _global_implicit_gradient_matrix(self, direction):
         """Return the diffuse/implicit RKPM derivative operator."""
         rows, columns, values = [], [], []
@@ -500,7 +569,7 @@ class NSRKPMDEV(QSsolver2D):
         return stabilization.tocsr()
 
     def assemble_system(self):
-        """Assemble full DNI plus deviatoric-only NSNI stabilization."""
+        """Assemble DNI, deviatoric NSNI, and linear pressure projection."""
         E = self.young_modulus
         nu = self.poisson_ratio
         shear = E/(2*(1+nu))
@@ -554,6 +623,17 @@ class NSRKPMDEV(QSsolver2D):
         if self.gradient_mode == 'implicit' and self.stabilization_scale > 0.0:
             self.stiffness = self.stiffness + self.stabilization_scale*(
                 self._implicit_stabilization_stiffness(stabilization_material))
+        self.pressure_projection_stiffness = coo_matrix(
+            (size, size)).tocsr()
+        self.pressure_projection_operator = coo_matrix(
+            (self.num_nodes, size)).tocsr()
+        self.pressure_projection_tau = np.zeros(self.num_nodes)
+        if (self.use_linearized_model
+                and self.pressure_projection_scale > 0.0):
+            self.pressure_projection_stiffness = (
+                self._pressure_projection_stabilization_stiffness(bulk))
+            self.stiffness = (
+                self.stiffness+self.pressure_projection_stiffness)
         self.stiffness = 0.5*(self.stiffness+self.stiffness.T)
         self.external_force = external_force
 
@@ -581,6 +661,8 @@ class NSRKPMDEV(QSsolver2D):
         print('RKPM Hessian symmetry error: %e'
               % self.rkpm_hessian_symmetry_error)
         print('Taylor stabilization gradient mode: %s' % self.gradient_mode)
+        print('Pressure projection stabilization scale: %g'
+              % self.pressure_projection_scale)
         print('RKPM kernel geometry: %s' % self.kernel_geometry)
         print('Maximum RKPM moment condition number: %e' % np.max(self.rkpm_moment_condition))
 

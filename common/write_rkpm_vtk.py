@@ -36,7 +36,7 @@ import numpy as np
 from scipy.spatial import Delaunay, Voronoi, cKDTree
 
 
-METHODS = ("NIRKPM", "NSRKPM", "NSRKPMDEV")
+METHODS = ("NIRKPM", "NSRKPM", "NSRKPMDEV", "NSRKPMDEV_PPS")
 MESHES = ("uniform", "nonuniform")
 CASES = ("sin-cos", "cantilever", "driven-cavity", "incompressible-block3d")
 
@@ -51,16 +51,17 @@ def parse_bool(value: str) -> bool:
 
 
 def case_pattern(case_name: str):
+    method = r"(NIRKPM|NSRKPM|NSRKPMDEV_PPS|NSRKPMDEV)"
     common = r"mesh_(\d+)-(linear|quadratic)_ghost_(True|False)(?:_nu(.+))?"
     if case_name == "sin-cos":
-        return re.compile(
-            r"^(NIRKPM|NSRKPM|NSRKPMDEV)-(uniform|nonuniform)-"+common+r"$")
+        return re.compile(r"^"+method+r"-(uniform|nonuniform)-"+common+r"$")
     if case_name == "cantilever":
         return re.compile(
-            r"^(NIRKPM|NSRKPM|NSRKPMDEV)-cantilever-"+common+r"$")
+            r"^"+method+r"-cantilever-(?:(uniform|nonuniform)-)?"
+            + common+r"$")
     if case_name == "driven-cavity":
         return re.compile(
-            r"^(NIRKPM|NSRKPM|NSRKPMDEV)-driven-cavity-"
+            r"^"+method+r"-driven-cavity-"
             r"(uniform|nonuniform)-"+common+r"$")
     if case_name == "incompressible-block3d":
         return re.compile(
@@ -78,8 +79,8 @@ def parse_folder_name(case_name: str, folder_name: str):
         method, level, nu = groups
         mesh, basis, ghost = "uniform", "linear", False
     elif case_name == "cantilever":
-        method, level, basis, ghost, nu = groups
-        mesh = "uniform"
+        method, mesh, level, basis, ghost, nu = groups
+        mesh = mesh or "uniform"
     else:
         method, mesh, level, basis, ghost, nu = groups
     return {

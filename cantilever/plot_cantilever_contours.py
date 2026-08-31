@@ -5,14 +5,14 @@ result folders produced by ``nsni_pd_run_cantilever.py`` and draws, for one
 Poisson ratio:
 
 * ``cantilever_disp_contours_<mesh_type>_nu<nu>.png``: u_x and u_y contours
-  of the three RKPM methods plus the exact Timoshenko solution, with a common
+  of the four RKPM methods plus the exact Timoshenko solution, with a common
   color scale per component;
 * ``cantilever_stress_contours_<mesh_type>_nu<nu>.png``: s_xx, s_yy and s_xy
   contours of the three methods plus the exact solution, with a common color
   scale per stress component;
 * ``cantilever_pressure_contours_<mesh_type>_nu<nu>.png``: hydrostatic
   pressure ``p = -(s_xx+s_yy+s_zz)/3`` (plane strain,
-  ``s_zz = nu*(s_xx+s_yy)``, tension positive) of the three methods plus the
+  ``s_zz = nu*(s_xx+s_yy)``, tension positive) of the methods plus the
   exact solution.
 """
 
@@ -32,6 +32,7 @@ METHODS = [
     ("NIRKPM", "NIRKPM"),
     ("NSRKPM", "NSRKPM"),
     ("NSRKPMDEV", "NSRKPMDEV"),
+    ("NSRKPMDEV_PPS", "NSRKPMDEV_PPS"),
 ]
 
 L = 48.0   # beam length
@@ -102,7 +103,9 @@ def plot_displacement(nu: float, level: int, mesh_type: str,
     ex_disp, _ = exact_solution(ex_nodes, nu)
 
     rows = [(0, r"Displacement $u_x$"), (1, r"Displacement $u_y$")]
-    fig, axes = plt.subplots(2, 4, figsize=(23.0, 8.5),
+    column_count = len(datasets)+1
+    fig, axes = plt.subplots(2, column_count,
+                             figsize=(5.7*column_count, 8.5),
                              sharex=True, sharey=True)
     for row, (column, row_label) in enumerate(rows):
         all_values = [disp[:, column] for _, _, disp in datasets]
@@ -120,7 +123,7 @@ def plot_displacement(nu: float, level: int, mesh_type: str,
             ax.tick_params(labelsize=9)
             colorbar = fig.colorbar(contour, ax=ax, fraction=0.046, pad=0.04)
             colorbar.ax.tick_params(labelsize=8)
-        ax = axes[row, 3]
+        ax = axes[row, -1]
         contour = plot_field(ax, ex_nodes, ex_disp[:, column], levels,
                              mesh_type)
         ax.set_aspect("equal", "box")
@@ -150,7 +153,9 @@ def plot_stress(nu: float, level: int, mesh_type: str,
 
     rows = [(0, r"Stress $\sigma_{xx}$"), (1, r"Stress $\sigma_{yy}$"),
             (2, r"Stress $\sigma_{xy}$")]
-    fig, axes = plt.subplots(3, 4, figsize=(23.0, 12.0),
+    column_count = len(datasets)+1
+    fig, axes = plt.subplots(3, column_count,
+                             figsize=(5.7*column_count, 12.0),
                              sharex=True, sharey=True)
     for row, (column, row_label) in enumerate(rows):
         all_values = [stress[:, column] for _, _, stress in datasets]
@@ -168,7 +173,7 @@ def plot_stress(nu: float, level: int, mesh_type: str,
             ax.tick_params(labelsize=9)
             colorbar = fig.colorbar(contour, ax=ax, fraction=0.046, pad=0.04)
             colorbar.ax.tick_params(labelsize=8)
-        ax = axes[row, 3]
+        ax = axes[row, -1]
         contour = plot_field(ax, ex_nodes, ex_stress[:, column], levels,
                              mesh_type)
         ax.set_aspect("equal", "box")
@@ -187,9 +192,9 @@ def plot_stress(nu: float, level: int, mesh_type: str,
 
 
 def plot_pressure(nu: float, level: int, mesh_type: str,
-                  output: Path) -> None:
+                  output: Path, methods=METHODS) -> None:
     datasets = []
-    for prefix, _ in METHODS:
+    for prefix, _ in methods:
         nodes, _, _, pressure = load_method(
             script_directory, prefix, level, nu, mesh_type)
         datasets.append((prefix, nodes, pressure))
@@ -203,7 +208,9 @@ def plot_pressure(nu: float, level: int, mesh_type: str,
     vmax = float(ex_pressure.max())
     levels = np.linspace(vmin, vmax, 41)
 
-    fig, axes = plt.subplots(1, 4, figsize=(23.0, 4.8),
+    column_count = len(datasets)+1
+    fig, axes = plt.subplots(1, column_count,
+                             figsize=(5.7*column_count, 4.8),
                              sharex=True, sharey=True)
     for col, (prefix, nodes, pressure) in enumerate(datasets):
         ax = axes[col]
@@ -214,7 +221,7 @@ def plot_pressure(nu: float, level: int, mesh_type: str,
         colorbar = fig.colorbar(contour, ax=ax, fraction=0.046, pad=0.04)
         colorbar.ax.tick_params(labelsize=8)
         colorbar.set_label("Hydrostatic pressure $p$", fontsize=10)
-    ax = axes[3]
+    ax = axes[-1]
     contour = plot_field(ax, ex_nodes, ex_pressure, levels, mesh_type)
     ax.set_aspect("equal", "box")
     ax.set_title("Exact", fontsize=13)
@@ -235,8 +242,8 @@ def build_argument_parser() -> argparse.ArgumentParser:
         description="Plot cantilever displacement and stress contours.")
     parser.add_argument("--level", type=int, default=3,
                         help="Refinement level (default: 3).")
-    parser.add_argument("--nu", type=float, nargs="+", default=[0.3, 0.4999],
-                        help="Poisson ratios (default: 0.3 0.4999).")
+    parser.add_argument("--nu", type=float, nargs="+", default=[0.4999],
+                        help="Poisson ratios (default: 0.4999).")
     parser.add_argument("--mesh-type", nargs="+",
                         choices=["uniform", "nonuniform"],
                         default=["uniform"],

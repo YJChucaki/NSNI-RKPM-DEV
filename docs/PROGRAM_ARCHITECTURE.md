@@ -1,6 +1,6 @@
 # NSNI-RKPM-DEV 程序架构与维护边界
 
-> 更新日期：2026-08-20。本文说明当前代码组织、TL/UL 隔离关系、计算数据流、并行方式、输出链路和维护约束。
+> 更新日期：2026-08-31。本文说明当前代码组织、TL/UL 隔离关系、计算数据流、并行方式、输出链路和维护约束。
 
 ## 1. 总体架构
 
@@ -13,7 +13,7 @@ NSNI-RKPM-DEV/
 │   ├── write_rkpm_vtk.py            # 统一二维/三维 legacy VTK 接口
 │   ├── hyperelastic/                 # 原 Total-Lagrangian 超弹性核心
 │   └── updated_lagrangian/           # 新 Updated-Lagrangian 空间形式核心
-├── sin-cos/                          # 二维小变形制造解与三种 RKPM 方法
+├── sin-cos/                          # 二维小变形 RKPM 方法与制造解
 ├── cantilever/                       # 二维线弹性悬臂梁
 ├── driven-cavity/                    # 二维驱动腔边界算例
 ├── patch-test/                       # 二维多项式 Patch Test
@@ -69,12 +69,17 @@ UL 在每次 Newton 迭代更新当前构形空间梯度，内部残量以 Cauch
 QSsolver2D
 └── NSRKPMDEV
     ├── NIRKPM   # 无 Taylor/NSNI 稳定化
-    └── NSRKPM   # 完整材料 Taylor/NSNI 稳定化
+    ├── NSRKPM   # 完整材料 Taylor/NSNI 稳定化
+    └── NSRKPMDEV_PPS  # 偏量 Taylor + 压力投影稳定化
 ```
 
-`NSRKPMDEV` 负责网格、核函数、RKPM 形函数/梯度/Hessian、积分胞几何矩、边界约束、位移重构和偏量稳定化。两个派生类主要替换组装策略，从而保持方法比较中的几何与形函数实现一致。
+`NSRKPMDEV` 负责网格、核函数、RKPM 形函数/梯度/Hessian、积分胞几何矩、
+边界约束、位移重构和偏量稳定化。派生类共享几何与形函数实现；
+`NSRKPMDEV_PPS` 只改变压力投影开关，原 `NSRKPMDEV` 默认不启用 PPS。
+`common/nsni_pd_libs.py::__getattr__` 为应用层延迟暴露这些方法，避免公共历史模块
+与 `sin-cos/` 实现循环导入。
 
-### 3.2 三种离散策略
+### 3.2 四种离散策略
 
 标准直接节点积分项为：
 
@@ -84,7 +89,21 @@ K_DNI = sum_K V_K B_K^T C B_K
 
 - `NIRKPM`：仅标准项；
 - `NSRKPM`：Taylor/NSNI 稳定项使用完整材料通道；
-- `NSRKPMDEV`：稳定项仅使用偏量材料通道。
+- `NSRKPMDEV`：Taylor/NSNI 稳定项仅使用偏量材料通道；
+- `NSRKPMDEV_PPS`：在 `NSRKPMDEV` 上增加线性小变形压力投影项。
+
+PPS 的稀疏算子数据流为：
+
+```text
+u --D--> theta --K--> p --(I-P)--> Delta p
+                              |
+K_PPS = G^T diag(tau_I V_I) G,  G = K(I-P)D
+```
+
+`P` 是节点 RKPM 标量重构矩阵，`D` 是小应变迹算子，
+`tau_I=alpha h_I^2/K`；二维实现以裁剪后的节点积分胞面积定义
+`h_I^2=V_I`。该项只在 `Use_linearized_model=True` 时进入总刚度，线性残量为
+`R_PPS=K_PPS u`。它没有接入第 2 节的 TL/UL 链路，也没有接入三维小变形基类。
 
 ## 4. 三维小变形 RKPM
 
@@ -260,6 +279,12 @@ PVD 使用扭转角（度）作为时间值。导出器不导入求解器，也�
 - `write_point_data_vtk_3d()`：三维 Cartesian `STRUCTURED_GRID`；
 - `validate_vtk()`：验证网格和必要字段标记。
 
+二维导出器直接读取算例目录中的 `nodes.txt`、`disp.txt` 和 `pressure.txt`。
+规则粒子按 x-fastest 顺序写成 `STRUCTURED_GRID`，扰动粒子使用 Delaunay
+三角化；点字段统一命名为 `displacement`、`displacement_magnitude` 和
+`hydrostatic_pressure`。目录解析已兼容带 `uniform/nonuniform` 段的 cantilever
+命名以及 `NSRKPMDEV_PPS`。
+
 三维 punch 和 twist 时间序列都不复制底层 VTK 写出代码，而是把参考节点、节点位移、节点压力和节点六分量 Cauchy 应力传入公共三维接口。公共接口按 VTK 的 x-fastest 顺序重排坐标和所有点字段，避免数组字段与网格错位。twist 的独立导出模块只负责归档校验、连续命名、manifest 和 PVD 集合。
 
 ## 10. 结果目录和可追溯性
@@ -289,6 +314,8 @@ twist 还应保存 `load_step_fields.npz`。存在该归档时，`vtk_load_steps
 - `test_cook_membrane_updated_lagrangian.py`：Cook 几何、载荷和边界；
 - `test_punch_full_ul.py`：全模型体积、RKPM 再现、载荷合力、边界、并行分组、压力/张量投影和 common VTK 写出。
 - `test_twist_updated_lagrangian.py`：方柱几何、360° 顶面位移、非齐次直接边界求解器路径，以及逐步场 NPZ/VTK/PVD 的往返校验。正式 twist 算例本身使用罚约束。
+- `sin-cos/test_nsrkpmdev.py`：二维 RKPM 再现、PPS 对称半正定性、仿射
+  patch 一致性、独立缩放开关和线性求解。
 
 旧二维和三维小变形测试分别保留在各算例目录。2026-08-20 实测总基线为 108 项测试，全部通过。
 
@@ -299,8 +326,9 @@ twist 还应保存 `load_step_fields.npz`。存在该归档时，`vtk_load_steps
 | `common/updated_lagrangian/material.py` | 二维/三维材料测试、Cook、punch |
 | `common/updated_lagrangian/assembly.py` | 方向切线、Newton 收敛、最小 `J` |
 | `common/updated_lagrangian/newton.py` | 所有 UL 算例的残差历史和载荷续算 |
+| `sin-cos/nsrkpmdev.py` / `nsrkpmdev_pps.py` | 二维小变形三种基线、PPS patch test、cantilever 收敛 |
 | `rkpm3d_common.py` | 三维小变形测试和 punch 全模型几何基类 |
-| `write_rkpm_vtk.py` | 旧三维块、punch 和 twist 时间序列 VTK |
+| `write_rkpm_vtk.py` | 二维 RKPM、三维块、punch 和 twist 时间序列 VTK |
 | `export_twist_vtk_series.py` | twist NPZ schema、manifest、PVD 和所有逐步 VTK |
 | Cook/punch/twist 应用脚本 | 对应算例、汇总脚本和结果 schema |
 
@@ -314,3 +342,5 @@ twist 还应保存 `load_step_fields.npz`。存在该归档时，`vtk_load_steps
 - 多进程能并行方法或网格组，但单个大算例仍主要是单进程稀疏组装与直接求解。
 - 结果目录较大，Git 跟踪策略尚未统一；删除前必须区分临时缓存和验证基准。
 - 旧 `twist_updated_lagrangian/results_360deg/` 未持久化逐步场，精确动画需要重新完成正式求解。
+- 压力投影稳定化目前仅实现于二维小变形 `NSRKPMDEV_PPS`；TL、UL 和三维
+  方法仍使用各自原有稳定化定义。

@@ -24,7 +24,33 @@ UL 实现没有覆盖或改写 TL 实现。Cook membrane 和三维 punch 均使�
 
 ## 2. 本次完成的主要开发
 
-### 2.1 更新拉格朗日公共核心
+### 2.1 二维小变形压力投影稳定化
+
+- [x] 新增独立方法类 `sin-cos/nsrkpmdev_pps.py::NSRKPMDEV_PPS`；原
+  `NSRKPMDEV` 默认保持 `Pressure_projection_scale=0`，两种方法可直接对照。
+- [x] 在线弹性小变形装配中实现压力波动算子
+  `G=K(I-P)D` 和对称半正定稳定刚度
+  `K_PPS=G^T diag(tau_I V_I) G`，其中
+  `tau_I=alpha h_I^2/K`，二维取 `h_I^2=V_I`。
+- [x] PPS 只在 `Use_linearized_model=True` 时装配；尚未扩展到 TL、UL 或
+  三维 RKPM，非线性链路的 `NSRKPMDEV` 含义不变。
+- [x] `common/nsni_pd_libs.py` 的延迟加载入口、cantilever 运行器、收敛分析和
+  压力云图均已识别 `NSRKPMDEV_PPS`；cantilever 图表不再包含
+  `NSRKPMstab` 结果。
+- [x] 在二维平面应变 cantilever、`nu=0.4999`、无 ghost、均匀网格
+  `h=1/0.5/0.25/0.125` 上完成实算。PPS 位移相对 L2 误差为
+  `1.8716e-4/4.9066e-5/1.2502e-5/3.0573e-6`，拟合阶 `1.9780`；相对原
+  `NSRKPMDEV` 四级误差均降低约 `95.93%`。压力 L2 拟合阶由 `1.8011`
+  变为 `1.8032`，说明本组参数下压力误差改善较小。
+- [x] `common/write_rkpm_vtk.py` 已支持当前
+  `NSRKPMDEV_PPS-cantilever-uniform-mesh_*` 目录名，并为四级网格生成
+  `STRUCTURED_GRID` VTK；字段为 `displacement`、
+  `displacement_magnitude` 和 `hydrostatic_pressure`。
+- [x] 2026-08-31 针对性执行 `test_nsrkpmdev.py`、`test_nirkpm.py`、
+  `test_nsrkpm.py` 共 17 项，全部通过；另验证 PPS 矩阵对称半正定、仿射位移
+  patch 一致性和缩放参数开关。
+
+### 2.2 更新拉格朗日公共核心
 
 - [x] 新建 `common/updated_lagrangian/`，与 `common/hyperelastic/` 完全分离。
 - [x] 实现二维平面应变和三维空间运动学。
@@ -38,7 +64,7 @@ UL 实现没有覆盖或改写 TL 实现。Cook membrane 和三维 punch 均使�
 - [x] 实现分步 Newton、线搜索、直接边界、罚边界、自适应载荷增减和构形翻转检查。
 - [x] 每个 Newton 迭代记录载荷步、载荷因子、残差、相对残差、位移增量、线搜索步长和最小 `J`。
 
-### 2.2 Cook membrane 更新拉格朗日算例
+### 2.3 Cook membrane 更新拉格朗日算例
 
 - [x] 新建 `cook_membrane_updated_lagrangian/`，不干扰 `cook_membrane_hyperelastic/` 中的 TL 算例。
 - [x] 实现梯形域、中心积分胞、RKPM 支持域和右边界 dead traction。
@@ -50,7 +76,7 @@ UL 实现没有覆盖或改写 TL 实现。Cook membrane 和三维 punch 均使�
 - [x] 位移和压力使用外表面 `surface` 绘制；每个方法/算例独立归一化 colorbar。
 - [x] 保存 Newton CSV、位移、积分压力、Cauchy 应力、Jacobian、summary 和对比图。
 
-### 2.3 三维近不可压缩 punch 全结构
+### 2.4 三维近不可压缩 punch 全结构
 
 - [x] 活动实现为 `punch_updated_lagrangian_full/run_punch_full_ul.py`；计算域为 `[-1,1]×[-1,1]×[-0.5,0.5] mm`，不使用 `x=0` 对称约束，punch 加载面积为 `1 mm²`。
 - [x] 使用 Punch Neo-Hookean 参数 `mu=80.194 MPa`、`kappa=400889.806 MPa`；`UpdatedLagrangianPunchNeoHookean` 已提供总切线和 NSRKPMDEV 稳定化通道的解析三阶导数，仍保持既有材料接口。
@@ -60,7 +86,7 @@ UL 实现没有覆盖或改写 TL 实现。Cook membrane 和三维 punch 均使�
 - [x] Newton 收敛后增加积分点外 `det(F)` 检查和约束切线近零特征值检查；失败状态保留诊断而不进入已接受的续算路径。
 - [x] 位移与压力云图使用变形后的六个外表面；压力定义为 `p=-tr(sigma)/3`，边界节点由最近积分层三线性投影得到。48 个原始算例均可导出由 `common/write_rkpm_vtk.py` 写出的 `displacement_pressure_fields.vtk`。
 
-### 2.4 三维方柱 360° 扭转逐步场输出
+### 2.5 三维方柱 360° 扭转逐步场输出
 
 - [x] `solve_adaptively()` 保留每个已接受荷载步的真实收敛位移系数，不使用最终解线性缩放构造中间场。
 - [x] 每步按 `p=-tr(sigma)/3` 恢复压力，并将位移、压力和六分量 Cauchy 应力保存到 `load_step_fields.npz`。
@@ -141,6 +167,8 @@ MPLCONFIGDIR=/tmp/codex_twist_mpl \
 - [x] VTK 统一复用 `common/write_rkpm_vtk.py`，没有在 punch 目录复制写出器。
 - [x] twist 将逐步真实场保存为紧凑 NPZ，并可从结果数据独立重建 VTK/PVD 时间序列。
 - [x] 新增二维/三维 UL 材料、组装、切线、边界、并行分组、压力投影和 VTK 测试。
+- [x] 二维小变形 `NSRKPMDEV_PPS` 已与原 `NSRKPMDEV` 分名，避免把压力投影
+  结果误记为偏量 Taylor 稳定化结果。
 - [x] 顶层维护文档已同步当前目录命名和算例交接状态。
 
 ## 6. 仍需处理的技术债

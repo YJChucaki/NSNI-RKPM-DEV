@@ -10,8 +10,7 @@ prints, for every mesh type and Poisson ratio:
   weighted by the nodal Voronoi cell volumes (clipped to the beam body).
 
 Two figures per Poisson ratio are saved: displacement and pressure
-convergence, with uniform (solid) and nonuniform (dashed) curves for the
-three methods.
+convergence for the selected meshes and four methods.
 """
 
 from __future__ import annotations
@@ -32,7 +31,8 @@ from nsrkpmdev import NSRKPMDEV  # reuse the polygon-clipping helper
 
 
 METHODS = [("NIRKPM", "k", "o"), ("NSRKPM", "b", "s"),
-           ("NSRKPMDEV", "r", "^")]
+           ("NSRKPMDEV", "r", "^"),
+           ("NSRKPMDEV_PPS", "#059669", "P")]
 MESH_TYPES = ["uniform", "nonuniform"]
 L = 48.0
 c = 6.0
@@ -102,13 +102,15 @@ def fitted_order(errors: np.ndarray) -> float:
     return float(np.polyfit(np.log(h), np.log(errors), 1)[0])
 
 
-def plot_convergence(root: Path, nu: float, quantity: str) -> None:
+def plot_convergence(root: Path, nu: float, quantity: str,
+                     mesh_types: list[str]) -> None:
     fig, ax = plt.subplots(figsize=(9.0, 6.6))
     loader = (load_displacement_errors if quantity == "displacement"
               else load_pressure_errors)
     for method, color, marker in METHODS:
-        for mesh_type, linestyle, fill in (
-                ("uniform", "-", True), ("nonuniform", "--", False)):
+        for mesh_type in mesh_types:
+            linestyle = "-" if mesh_type == "uniform" else "--"
+            fill = mesh_type == "uniform"
             errors = loader(root, method, mesh_type, nu)
             h = 1.0/2.0**np.arange(4)
             order = fitted_order(errors)
@@ -139,8 +141,11 @@ def plot_convergence(root: Path, nu: float, quantity: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Collect and plot cantilever convergence results.")
-    parser.add_argument("--nu", type=float, nargs="+", default=[0.3, 0.4999],
-                        help="Poisson ratios (default: 0.3 0.4999).")
+    parser.add_argument("--nu", type=float, nargs="+", default=[0.4999],
+                        help="Poisson ratios (default: 0.4999).")
+    parser.add_argument("--mesh-type", nargs="+", choices=MESH_TYPES,
+                        default=["uniform"],
+                        help="Meshes to compare (default: uniform).")
     arguments = parser.parse_args()
     root = Path(__file__).resolve().parent
     (root/"png").mkdir(exist_ok=True)
@@ -155,14 +160,14 @@ def main() -> None:
                   f"{'h=0.5':>10s} {'h=0.25':>10s} {'h=0.125':>10s} "
                   f"{'fit':>7s}")
             for method, _, _ in METHODS:
-                for mesh_type in MESH_TYPES:
+                for mesh_type in arguments.mesh_type:
                     errors = loader(root, method, mesh_type, nu)
                     order = fitted_order(errors)
                     print(f"{method:10s} {mesh_type:10s} "
                           + " ".join(f"{value:10.4e}" for value in errors)
                           + f" {order:7.3f}")
-        plot_convergence(root, nu, "displacement")
-        plot_convergence(root, nu, "pressure")
+        plot_convergence(root, nu, "displacement", arguments.mesh_type)
+        plot_convergence(root, nu, "pressure", arguments.mesh_type)
 
 
 if __name__ == "__main__":

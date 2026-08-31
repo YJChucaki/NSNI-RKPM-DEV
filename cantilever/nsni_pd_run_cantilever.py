@@ -9,7 +9,8 @@ their L2/RMS displacement errors are reported.
 
 Results are stored in
 ``<method>-cantilever-mesh_<level>-linear_ghost_False_nu<value>`` folders, in
-the same format as the manufactured-solution runs.
+the same format as the manufactured-solution runs. ``NSRKPMDEV_PPS`` adds
+the linear pressure-projection stabilization term.
 """
 
 import os
@@ -32,7 +33,8 @@ E = 1e5        # Young's modulus
 nu = 0.4999    # Poisson's ratio (default)
 dx_base = 1.0  # base grid spacing
 num_refinement_list = [0, 1, 2, 3]
-solver_list = ['NIRKPM', 'NSRKPM', 'NSRKPMDEV']
+solver_list = [
+    'NIRKPM', 'NSRKPM', 'NSRKPMDEV', 'NSRKPMDEV_PPS']
 N_order = 1
 order = 'linear'
 with_ghost_layer = False
@@ -130,7 +132,8 @@ def main():
         for solver_class, name in [
                 (ns.NIRKPM, 'NIRKPM'),
                 (ns.NSRKPM, 'NSRKPM'),
-                (ns.NSRKPMDEV, 'NSRKPMDEV')]:
+                (ns.NSRKPMDEV, 'NSRKPMDEV'),
+                (ns.NSRKPMDEV_PPS, 'NSRKPMDEV_PPS')]:
             if name not in methods:
                 continue
             t0 = time.time()

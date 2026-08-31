@@ -1,16 +1,20 @@
 # NSNI-RKPM-DEV 程序功能与运行维护指南
 
-> 更新日期：2026-08-17。本文面向程序使用者和后续维护者，列出当前可用功能、推荐命令、结果字段、ParaView 操作、测试方法和常见故障处理。
+> 更新日期：2026-08-31。本文面向程序使用者和后续维护者，列出当前可用功能、推荐命令、结果字段、ParaView 操作、测试方法和常见故障处理。
 
 ## 1. 项目功能概览
 
-NSNI-RKPM-DEV 用于实现和比较三类再生核粒子法（RKPM）离散：
+NSNI-RKPM-DEV 用于实现和比较下列再生核粒子法（RKPM）离散：
 
-| 方法 | 直接节点积分 | Taylor/NSNI 稳定化 | 稳定化通道 |
-| --- | --- | --- | --- |
-| `NIRKPM` | 是 | 无 | 无 |
-| `NSRKPM` | 是 | 有 | 完整体积 + 偏量 |
-| `NSRKPMDEV` | 是 | 有 | 仅偏量/等容 |
+| 方法 | 直接节点积分 | Taylor/NSNI | 压力投影 | 稳定化通道 |
+| --- | --- | --- | --- | --- |
+| `NIRKPM` | 是 | 无 | 无 | 无 |
+| `NSRKPM` | 是 | 有 | 无 | 完整体积 + 偏量 |
+| `NSRKPMDEV` | 是 | 有 | 无 | 仅偏量/等容 |
+| `NSRKPMDEV_PPS` | 是 | 有 | 有 | 偏量 Taylor + 压力波动 |
+
+`NSRKPMDEV_PPS` 当前只用于二维线弹性小变形；有限变形和三维方法仍使用前三种
+名称及原有公式，不应仅凭名称把 PPS 参数传入 TL/UL 求解器。
 
 当前支持：
 
@@ -40,7 +44,7 @@ python --version
 venv/bin/python path/to/script.py
 ```
 
-2026-08-17 实测环境：
+2026-08-20 实测环境：
 
 - Python `3.10.12`；
 - NumPy `2.2.6`；
@@ -66,17 +70,38 @@ venv/bin/python sin-cos/analyze_sin_cos_convergence.py
 venv/bin/python sin-cos/plot_rkpm_contours.py
 ```
 
-用于验证分片统一、线性/二次再现、梯度、Hessian、误差收敛和三种稳定化策略。
+用于验证分片统一、线性/二次再现、梯度、Hessian、误差收敛和三种基线稳定化策略。
 
 ### 3.2 二维线弹性悬臂梁
 
 ```bash
-venv/bin/python cantilever/nsni_pd_run_cantilever.py
-venv/bin/python cantilever/analyze_cantilever_convergence.py
-venv/bin/python cantilever/plot_cantilever_contours.py
+venv/bin/python cantilever/nsni_pd_run_cantilever.py \
+  --methods NSRKPMDEV_PPS --levels 0 1 2 3 \
+  --nu 0.4999 --mesh-type uniform
+venv/bin/python cantilever/analyze_cantilever_convergence.py \
+  --nu 0.4999 --mesh-type uniform
+venv/bin/python cantilever/plot_cantilever_contours.py \
+  --level 3 --nu 0.4999 --mesh-type uniform
 ```
 
-用于比较普通和近不可压缩材料下的位移、应力、压力和网格收敛。
+默认方法列表为 `NIRKPM`、`NSRKPM`、`NSRKPMDEV` 和
+`NSRKPMDEV_PPS`；cantilever 汇总和图件不包含 `NSRKPMstab`。当前
+`nu=0.4999` 均匀网格实测中，PPS 位移相对 L2 误差拟合阶为 `1.9780`，四级
+误差相对原 `NSRKPMDEV` 均降低约 `95.93%`；压力 L2 拟合阶为 `1.8032`，
+与原方法 `1.8011` 基本相同。
+
+导出四级位移和压力 VTK：
+
+```bash
+venv/bin/python common/write_rkpm_vtk.py \
+  --case cantilever --methods NSRKPMDEV_PPS \
+  --mesh-type uniform --levels 0 1 2 3 \
+  --basis-order linear --ghost-layer false --nu 0.4999 \
+  --output-dir cantilever/vtk/NSRKPMDEV_PPS_nu0.4999
+```
+
+每个 VTK 是参考坐标下的 `STRUCTURED_GRID`，包含 `displacement`、
+`displacement_magnitude` 和 `hydrostatic_pressure`。
 
 ### 3.3 驱动腔
 
@@ -340,7 +365,9 @@ venv/bin/python twist_updated_lagrangian/export_twist_vtk_series.py \
 
 ## 8. ParaView 查看 VTK
 
-1. 打开某算例的 `displacement_pressure_fields.vtk`；
+1. 打开某算例的 `.vtk`；三维 punch 通常名为
+   `displacement_pressure_fields.vtk`，二维 cantilever 位于
+   `cantilever/vtk/NSRKPMDEV_PPS_nu0.4999/`；
 2. 点击 `Apply`；
 3. Representation 选择 `Surface`；
 4. 压力云图选择 `hydrostatic_pressure`；
@@ -402,6 +429,18 @@ venv/bin/python -m unittest discover -s incompressible-block-3d -p 'test_*.py'
 
 2026-08-20 完整执行上述四组命令：`tests/` 74 项、`sin-cos/` 12 项、
 `driven-cavity/` 1 项、`incompressible-block-3d/` 21 项，共 108 项全部通过。
+2026-08-31 针对 PPS 改动执行：
+
+```bash
+python3 -m unittest \
+  sin-cos/test_nsrkpmdev.py \
+  sin-cos/test_nirkpm.py \
+  sin-cos/test_nsrkpm.py
+```
+
+共 17 项全部通过。公共 VTK 导出器随后实际写出并校验了四个 cantilever
+`NSRKPMDEV_PPS` 文件，点数分别为 `637/2425/9457/37345`。
+
 只修改 UL 核心时，至少先运行：
 
 ```bash
@@ -422,6 +461,7 @@ venv/bin/python -m unittest \
 - summary 中材料、网格、边界和荷载与目录名一致；
 - PNG 使用 surface，且方法之间没有错误共享 colorbar；
 - VTK 通过 common 校验并可在 ParaView 打开。
+- PPS 改动必须确认原 `NSRKPMDEV` 的 `Pressure_projection_scale` 默认仍为 `0`。
 
 ## 11. 性能维护建议
 
@@ -457,6 +497,9 @@ RKPM 支持域、Hessian、高阶稳定化、稀疏切线和 Newton 多次重组
 ### 12.4 NSRKPMDEV 细网格点值不是单调收敛
 
 局部 punch 荷载下的中心点位移对支持域和稳定化敏感。先检查残差、`J`、边界误差、加载面积和独立重算；这些均正常时，轻微非单调不等同于程序错误。
+
+`NSRKPMDEV_PPS` 目前不能作为 TL、UL 或三维求解方法选择；若需要扩展，必须先
+推导相应构形下的压力投影残量和一致切线，不能直接复用小变形常刚度矩阵。
 
 ### 12.5 VTK 中看不到变形
 
