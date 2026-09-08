@@ -100,7 +100,7 @@ BOUNDARY_ENFORCEMENT = "penalty"
 PENALTY_FACTOR = 1.0e4
 
 # Newton iteration
-ITERATION_METHOD = "arc_length"  # "newton" or "arc_length"
+ITERATION_METHOD = "newton"  # "newton" or "arc_length"
 MAX_ITERATIONS = 11
 RESIDUAL_TOLERANCE = 1.0e-8
 LINE_SEARCH_REDUCTION = 0.5
@@ -114,7 +114,7 @@ ARC_CONSTRAINT_TOLERANCE = 1.0e-8
 
 # Adaptive load continuation
 LOAD_STEPS = 30
-INITIAL_LOAD_INCREMENT = 0.02
+INITIAL_LOAD_INCREMENT = 0.005
 MAXIMUM_LOAD_INCREMENT = 0.1
 MINIMUM_LOAD_INCREMENT = 1.0e-8
 TARGET_NEWTON_ITERATIONS = 7
@@ -128,7 +128,7 @@ LOAD_INCREMENT_GROWTH = 2.0
 # ``taichi_cpu`` for reproducible runs. ``auto`` remains a compatibility mode
 # and selects Numba when the 3-D punch compiled path is available.
 HIGHER_TANGENT_STEP = 1.0e-6
-ASSEMBLY_BACKEND = "numba"  # python, numba, taichi_cpu, or auto
+ASSEMBLY_BACKEND = "taichi_cpu"  # python, numba, taichi_cpu, or auto
 ASSEMBLY_THREADS = 1
 ASSEMBLY_CHUNK_SIZE = 64
 
