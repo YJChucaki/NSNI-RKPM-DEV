@@ -12,10 +12,16 @@ myenv/
 # Temporary / scratch
 tmp/
 *.log
+/.codegraph/
+/output/
 
 # Generated results and outputs
 png/
 vtk/
+result/
+results/
+result_*/
+results_*/
 results3d/
 driven_cavity_results/
 forcecheck/

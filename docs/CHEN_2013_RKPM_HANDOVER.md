@@ -14,8 +14,8 @@
 6. 对三种方法的原始区域刚度矩阵做独立高阶 Gauss 参考积分测试；
 7. 生成收敛图、节点离散图、高阶 Gauss 积分示意图和完整数值数据。
 
-本文件重点交接 `chen-2013-dni-poisson/`，并在末尾记录与其直接相关的
-`sin-cos/` 和 `complete-polynomial/` 改动。
+本文件重点交接 `benchmark/chen-2013-dni-poisson/`，并在末尾记录与其直接相关的
+`benchmark/sin-cos/` 和 `benchmark/complete-polynomial/` 改动。
 
 ## 2. 当前算例定义
 
@@ -94,50 +94,50 @@ W_I(x,y) = w(r_I/a)
 
 ### 4.1 Chen 标量 Poisson 算例
 
-- `chen-2013-dni-poisson/chen_2013_dni_poisson.py`
+- `benchmark/chen-2013-dni-poisson/chen_2013_dni_poisson.py`
   - 三种方法的求解和误差计算；
   - 方形张量积核；
   - midpoint 节点域面积及一、二阶矩；
   - 罚函数/拉格朗日乘子边界处理；
   - 暴露 `base_stiffness` 和 `stabilization_stiffness`；
   - `NSRKPM = base + stabilization`。
-- `chen-2013-dni-poisson/analyze_stiffness_operator_accuracy.py`
+- `benchmark/chen-2013-dni-poisson/analyze_stiffness_operator_accuracy.py`
   - 不施加任何边界条件时比较原始区域刚度矩阵；
   - 使用同一个 RKPM 对象提供节点、support、梯度和 Hessian；
   - 组装 `6x6, 8x8, 10x10, 12x12` Gauss 参考矩阵；
   - 输出全矩阵、内部块、边界相关块和光滑模态能量误差；
   - 保存各级原始稀疏矩阵。
-- `chen-2013-dni-poisson/plot_convergence.py`
+- `benchmark/chen-2013-dni-poisson/plot_convergence.py`
   - 三种方法相对 L2/H1 收敛图。
-- `chen-2013-dni-poisson/plot_stiffness_operator_accuracy.py`
+- `benchmark/chen-2013-dni-poisson/plot_stiffness_operator_accuracy.py`
   - Frobenius 算子偏差和稳定化幅值图。
-- `chen-2013-dni-poisson/plot_node_discretizations.py`
+- `benchmark/chen-2013-dni-poisson/plot_node_discretizations.py`
   - 四级均布节点图；隐藏坐标轴，节点统一为黑色。
-- `chen-2013-dni-poisson/plot_gauss_integration_schematic.py`
+- `benchmark/chen-2013-dni-poisson/plot_gauss_integration_schematic.py`
   - 区分 midpoint/Voronoi 节点域和实际背景积分单元；
   - 放大显示单个背景单元内的 `10x10` Gauss 点。
-- `chen-2013-dni-poisson/test_chen_2013_dni_poisson.py`
+- `benchmark/chen-2013-dni-poisson/test_chen_2013_dni_poisson.py`
   - 节点域面积、核支撑、梯度一致性、罚函数、刚度分解和参考积分测试。
-- `chen-2013-dni-poisson/README.md`
+- `benchmark/chen-2013-dni-poisson/README.md`
   - 算例入口和简要说明。
 
 ### 4.2 公共 RKPM 改动
 
-- `sin-cos/nsrkpmdev.py`
+- `src/approximation/meshfree/nsrkpmdev.py`
   - 新增 `Kernel_geometry='radial'|'tensor-product'`；
   - 方形核包含解析的一阶、二阶导数；
   - support 搜索半径对方形核使用包围圆，再按核值过滤；
   - H1 默认报告梯度半范数相对误差，原完整 H1 仍单独保留。
-- `sin-cos/nsrkpm.py`、`sin-cos/nirkpm.py`
+- `src/approximation/meshfree/variants.py`
   - 透传 `Kernel_geometry`，默认仍为 `radial`。
 
 ### 4.3 完备多项式算例
 
-- `complete-polynomial/nsrkpm_run_complete_polynomial.py`
-- `complete-polynomial/run_tensor_product_polynomial_convergence.py`
-- `complete-polynomial/plot_complete_polynomial_convergence.py`
-- `complete-polynomial/plot_complete_polynomial_l2_h1_convergence.py`
-- `complete-polynomial/plot_tensor_product_polynomial_convergence.py`
+- `benchmark/complete-polynomial/nsrkpm_run_complete_polynomial.py`
+- `benchmark/complete-polynomial/run_tensor_product_polynomial_convergence.py`
+- `benchmark/complete-polynomial/plot_complete_polynomial_convergence.py`
+- `benchmark/complete-polynomial/plot_complete_polynomial_l2_h1_convergence.py`
+- `benchmark/complete-polynomial/plot_tensor_product_polynomial_convergence.py`
 
 其中 `run_tensor_product_polynomial_convergence.py` 比较二次、三次完备多项式解析解，
 采用方形影响域、`a/h=1.75`、均布节点、直接边界和无 ghost 节点。
@@ -178,31 +178,31 @@ export MPLCONFIGDIR=/tmp/matplotlib-rkpm
 ### 6.1 罚函数边界下的解误差收敛
 
 ```bash
-python3 chen-2013-dni-poisson/chen_2013_dni_poisson.py
-python3 chen-2013-dni-poisson/plot_convergence.py
+python3 benchmark/chen-2013-dni-poisson/chen_2013_dni_poisson.py
+python3 benchmark/chen-2013-dni-poisson/plot_convergence.py
 ```
 
 拉格朗日乘子对照：
 
 ```bash
-python3 chen-2013-dni-poisson/chen_2013_dni_poisson.py \
+python3 benchmark/chen-2013-dni-poisson/chen_2013_dni_poisson.py \
   --boundary-enforcement lagrange \
-  --output-dir chen-2013-dni-poisson/results_three_methods_square_support
+  --output-dir benchmark/chen-2013-dni-poisson/results_three_methods_square_support
 ```
 
 罚参数扫描可用：
 
 ```bash
-python3 chen-2013-dni-poisson/chen_2013_dni_poisson.py \
+python3 benchmark/chen-2013-dni-poisson/chen_2013_dni_poisson.py \
   --penalty-factor 1e5 \
-  --output-dir chen-2013-dni-poisson/results_penalty_1e5
+  --output-dir benchmark/chen-2013-dni-poisson/results_penalty_1e5
 ```
 
 ### 6.2 原始刚度矩阵积分/算子精度
 
 ```bash
-python3 chen-2013-dni-poisson/analyze_stiffness_operator_accuracy.py
-python3 chen-2013-dni-poisson/plot_stiffness_operator_accuracy.py
+python3 benchmark/chen-2013-dni-poisson/analyze_stiffness_operator_accuracy.py
+python3 benchmark/chen-2013-dni-poisson/plot_stiffness_operator_accuracy.py
 ```
 
 该测试不要调用 `solve()`，也不要向参考矩阵添加罚函数项。比较对象必须是施加
@@ -211,15 +211,15 @@ python3 chen-2013-dni-poisson/plot_stiffness_operator_accuracy.py
 ### 6.3 示意图
 
 ```bash
-python3 chen-2013-dni-poisson/plot_node_discretizations.py
-python3 chen-2013-dni-poisson/plot_gauss_integration_schematic.py
+python3 benchmark/chen-2013-dni-poisson/plot_node_discretizations.py
+python3 benchmark/chen-2013-dni-poisson/plot_gauss_integration_schematic.py
 ```
 
 ### 6.4 完备多项式
 
 ```bash
-python3 complete-polynomial/run_tensor_product_polynomial_convergence.py
-python3 complete-polynomial/plot_tensor_product_polynomial_convergence.py
+python3 benchmark/complete-polynomial/run_tensor_product_polynomial_convergence.py
+python3 benchmark/complete-polynomial/plot_tensor_product_polynomial_convergence.py
 ```
 
 ## 7. 已确认的解误差结果
@@ -263,7 +263,7 @@ L2 fitted rate = 1.953778
 H1 fitted rate = 1.475176
 ```
 
-这些历史结果保留在 `chen-2013-dni-poisson/results/`，方形结果保留在
+这些历史结果保留在 `benchmark/chen-2013-dni-poisson/results/`，方形结果保留在
 `results_square_support/`。
 
 ## 8. 原始刚度矩阵精度测试结果
@@ -365,16 +365,16 @@ Frobenius 指标，不能只看后者。
 
 ### 9.1 解误差
 
-- `chen-2013-dni-poisson/results_three_methods_square_support_penalty/`
+- `benchmark/chen-2013-dni-poisson/results_three_methods_square_support_penalty/`
   - `convergence.csv`
   - `run_parameters.json`
-- `chen-2013-dni-poisson/png_three_methods_square_support_penalty/`
+- `benchmark/chen-2013-dni-poisson/png_three_methods_square_support_penalty/`
   - `relative_error_convergence.png`
   - `four_uniform_node_discretizations.png`
 
 ### 9.2 原始刚度矩阵
 
-- `chen-2013-dni-poisson/results_stiffness_operator_accuracy_square/`
+- `benchmark/chen-2013-dni-poisson/results_stiffness_operator_accuracy_square/`
   - `operator_accuracy.csv`
   - `energy_form_accuracy.csv`
   - `summary.json`
@@ -384,7 +384,7 @@ Frobenius 指标，不能只看后者。
   - `matrices/grid_*/K_NSRKPM_stab_raw.npz`
   - `matrices/grid_*/K_NSRKPM_raw.npz`
   - `matrices/grid_*/K_NSRKPMDEV_raw.npz`
-- `chen-2013-dni-poisson/png_stiffness_operator_accuracy_square/`
+- `benchmark/chen-2013-dni-poisson/png_stiffness_operator_accuracy_square/`
   - `relative_stiffness_operator_error.png`
   - `stabilization_magnitude.png`
   - `high_order_gauss_integration_schematic.png`
@@ -408,7 +408,7 @@ Frobenius 指标，不能只看后者。
 
 ```bash
 python3 -m unittest discover -s chen-2013-dni-poisson -p 'test_*.py' -v
-python3 -m unittest sin-cos/test_nsrkpmdev.py sin-cos/test_nsrkpm.py
+python3 -m unittest benchmark/sin-cos/main/test_nsrkpmdev.py benchmark/sin-cos/main/test_nsrkpm.py
 ```
 
 结果：
@@ -475,7 +475,7 @@ total:                 17 tests passed
    对支撑比敏感；
 5. 若研究 NSRKPM/NSRKPMDEV 的材料分裂效果，应在平面应变弹性或近不可压缩算例中
    进行，不要继续使用标量 Poisson；
-6. 为 `chen-2013-dni-poisson/` 增加 `.gitignore` 或仓库级缓存忽略规则，减少
+6. 为 `benchmark/chen-2013-dni-poisson/` 增加 `.gitignore` 或仓库级缓存忽略规则，减少
    `__pycache__` 和重复图片对版本状态的干扰。
 
 ## 14. 建议提交范围
@@ -484,13 +484,12 @@ total:                 17 tests passed
 
 ```text
 docs/CHEN_2013_RKPM_HANDOVER.md
-chen-2013-dni-poisson/
-sin-cos/nsrkpmdev.py
-sin-cos/nsrkpm.py
-sin-cos/nirkpm.py
-sin-cos/test_nsrkpmdev.py
-sin-cos/test_nsrkpm.py
-complete-polynomial/
+benchmark/chen-2013-dni-poisson/
+src/approximation/meshfree/nsrkpmdev.py
+src/approximation/meshfree/variants.py
+benchmark/sin-cos/main/test_nsrkpmdev.py
+benchmark/sin-cos/main/test_nsrkpm.py
+benchmark/complete-polynomial/
 ```
 
 提交前应人工确认是否需要纳入所有历史结果图片和矩阵 `.npz`。原始矩阵压缩后总量

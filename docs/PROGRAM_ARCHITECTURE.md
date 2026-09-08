@@ -1,6 +1,6 @@
 # NSNI-RKPM-DEV 程序架构与维护边界
 
-> 更新日期：2026-08-31。本文说明当前代码组织、TL/UL 隔离关系、计算数据流、并行方式、输出链路和维护约束。
+> 更新日期：2026-09-01。本文说明当前代码组织、TL/UL 隔离关系、计算数据流、并行方式、输出链路和维护约束。
 
 ## 1. 总体架构
 
@@ -8,52 +8,65 @@
 
 ```text
 NSNI-RKPM-DEV/
-├── common/
-│   ├── nsni_pd_libs.py              # 历史二维准静态/PD公共代码
-│   ├── write_rkpm_vtk.py            # 统一二维/三维 legacy VTK 接口
-│   ├── hyperelastic/                 # 原 Total-Lagrangian 超弹性核心
-│   └── updated_lagrangian/           # 新 Updated-Lagrangian 空间形式核心
-├── sin-cos/                          # 二维小变形 RKPM 方法与制造解
-├── cantilever/                       # 二维线弹性悬臂梁
-├── driven-cavity/                    # 二维驱动腔边界算例
-├── patch-test/                       # 二维多项式 Patch Test
-├── shape-function-consistency/       # 形函数一致性专项检查
-├── incompressible-block-3d/          # 三维小变形公共基类和块体算例
-├── cantilever_hyperelastic/          # TL 超弹性悬臂梁
-├── cook_membrane_hyperelastic/       # TL Cook membrane
-├── cook_membrane_updated_lagrangian/ # UL Cook membrane
-├── punch_hyperelastic/          # 原 TL 三维 punch
-├── punch_updated_lagrangian_full/ # UL 三维 punch 全模型
-├── twist_updated_lagrangian/     # UL 方柱 360° 扭转及逐步 VTK/PVD 导出
-├── tests/                            # 超弹性、UL、Cook、punch 等核心测试
-└── docs/                             # 进度、架构和功能维护文档
+├── src/                              # 按功能分层的公共计算力学源码
+│   ├── preprocessing/                # 网格/点云读取、模型构建和邻域搜索
+│   ├── approximation/                # 形函数接口；meshfree 为其中一种近似族
+│   ├── materials/                    # 材料本构
+│   ├── formulations/                 # TL/UL 运动学和弱式定义
+│   ├── assemble/                     # 四类问题的公共 K/f 装配
+│   ├── solvers/                      # Newton 与载荷控制
+│   ├── integration/                  # 数值积分和稳定化扩展
+│   ├── acceleration/                 # 可选加速后端
+│   ├── data_io/                      # VTK 与结果输出
+│   └── postprocessing/               # 场恢复、误差和收敛分析
+├── benchmark/                        # 所有可执行算例、专项验证和收敛研究
+│   ├── sin-cos/                      # 二维制造解
+│   ├── cantilever/                   # 二维线弹性悬臂梁
+│   ├── driven-cavity/                # 二维驱动腔边界算例
+│   ├── patch-test/                   # 多项式 Patch Test
+│   ├── shape-function-consistency/   # 形函数一致性检查
+│   ├── incompressible-block-3d/      # 三维小变形块体算例
+│   ├── cantilever_hyperelastic/      # TL 超弹性悬臂梁
+│   ├── cook_membrane_hyperelastic/   # TL Cook membrane
+│   ├── cook_membrane_updated_lagrangian/ # UL Cook membrane
+│   ├── punch_hyperelastic/           # TL 三维 punch
+│   ├── punch_updated_lagrangian_full/ # UL 三维 punch 全模型
+│   └── twist_updated_lagrangian/     # UL 方柱扭转
+├── tests/                            # 公共源码回归测试
+└── docs/                             # 架构、功能和交接文档
 ```
+
+benchmark/sin-cos/ 内部按职责保持五个目录：main/ 保存计算入口和算例回归测试，
+plot/ 保存只读结果分析与绘图，result/ 保存历史数值结果及生成的图像，msh/ 保存
+Gmsh 网格资产，generate_mesh/ 保存 Gmsh API 网格生成器。主 RKPM 流程默认写入
+result/；网格生成器目前独立于结构化点云求解入口，后续可在输入层增加 .msh 读取而
+不改变算例目录职责边界。
 
 ## 2. 不可破坏的公式边界
 
 ### 2.1 Total Lagrangian 链路
 
-TL 公共核心位于 `common/hyperelastic/`，应用包括：
+TL 公共核心位于 `src/formulations/hyperelastic/`，应用包括：
 
-- `cantilever_hyperelastic/`；
-- `cook_membrane_hyperelastic/`；
-- `punch_hyperelastic/`。
+- `benchmark/cantilever_hyperelastic/`；
+- `benchmark/cook_membrane_hyperelastic/`；
+- `benchmark/punch_hyperelastic/`。
 
 其典型未知量和弱式在参考构形中表达，使用 Green-Lagrange 应变、PK2 应力、材料刚度和几何刚度。
 
 ### 2.2 Updated Lagrangian 链路
 
-UL 公共核心位于 `common/updated_lagrangian/`，应用包括：
+UL 公共核心位于 `src/formulations/updated_lagrangian/`，应用包括：
 
-- `cook_membrane_updated_lagrangian/`；
-- `punch_updated_lagrangian_full/`；
-- `twist_updated_lagrangian/`。
+- `benchmark/cook_membrane_updated_lagrangian/`；
+- `benchmark/punch_updated_lagrangian_full/`；
+- `benchmark/twist_updated_lagrangian/`。
 
 UL 在每次 Newton 迭代更新当前构形空间梯度，内部残量以 Cauchy 应力和当前体积表达。
 
 ### 2.3 隔离规则
 
-- `common/hyperelastic/` 和 `common/updated_lagrangian/` 不互相导入。
+- `src/formulations/hyperelastic/` 和 `src/formulations/updated_lagrangian/` 不互相导入。
 - UL 应用不导入 TL 组装器，TL 应用也不借用 UL 求解状态。
 - 两套 Cook 和两套 punch 使用不同目录和输出根目录。
 - 公共 RKPM 几何数据可以被两套公式适配，但材料、残量、切线和 Newton 类型不得混用。
@@ -63,7 +76,7 @@ UL 在每次 Newton 迭代更新当前构形空间梯度，内部残量以 Cauch
 
 ### 3.1 类关系
 
-现代二维实现以 `sin-cos/nsrkpmdev.py` 中的 `NSRKPMDEV` 为主干：
+现代二维实现以 `src/approximation/meshfree/nsrkpmdev.py` 中的 `NSRKPMDEV` 为主干：
 
 ```text
 QSsolver2D
@@ -73,11 +86,13 @@ QSsolver2D
     └── NSRKPMDEV_PPS  # 偏量 Taylor + 压力投影稳定化
 ```
 
-`NSRKPMDEV` 负责网格、核函数、RKPM 形函数/梯度/Hessian、积分胞几何矩、
-边界约束、位移重构和偏量稳定化。派生类共享几何与形函数实现；
-`NSRKPMDEV_PPS` 只改变压力投影开关，原 `NSRKPMDEV` 默认不启用 PPS。
-`common/nsni_pd_libs.py::__getattr__` 为应用层延迟暴露这些方法，避免公共历史模块
-与 `sin-cos/` 实现循环导入。
+`NSRKPMDEV` 编排网格、形函数、边界约束、位移重构和稳定化；核函数、完整
+多项式基、RKPM 积分胞和稳定化材料通道分别位于 `kernels.py`、
+`polynomial_basis.py`、`nodal_cells.py` 和 `stabilization.py`。派生类共享这些
+组件；`NSRKPMDEV_PPS` 只改变压力投影开关，原 `NSRKPMDEV` 默认不启用 PPS。
+历史 PD 已迁至并列的 `src/approximation/PD/`；两个方法族共享
+`src/preprocessing/legacy_2d_geometry.py` 和 `src/preprocessing/boundaries.py`，
+`meshfree/legacy.py` 仅为旧导入路径转发。
 
 ### 3.2 四种离散策略
 
@@ -107,7 +122,7 @@ K_PPS = G^T diag(tau_I V_I) G,  G = K(I-P)D
 
 ## 4. 三维小变形 RKPM
 
-`incompressible-block-3d/rkpm3d_common.py` 中的 `RKPM3DBase` 统一实现三维：
+`benchmark/incompressible-block-3d/rkpm3d_common.py` 中的 `RKPM3DBase` 统一实现三维：
 
 - Cartesian 粒子网格；
 - 紧支撑核函数与多项式基；
@@ -135,8 +150,8 @@ UL 三维 punch 复用 `RKPM3DBase` 提供的参考节点、积分点、支持�
 | `voigt.py` | 二维/三维工程应变与应力 Voigt 转换 |
 | `kinematics.py` | 平面应变嵌入、`F`、`F_,a`、`J`、空间梯度和偏量投影 |
 | `material.py` | 材料能量、PK2/Cauchy 应力、空间材料响应、切线及其方向导数 |
-| `assembly.py` | 标准空间残量、稳定化残量和一致全局切线组装 |
-| `newton.py` | Newton 选项、直接/罚约束、线性增量、线搜索和迭代历史 |
+| `src/assemble/updated_lagrangian.py` | 标准空间残量、稳定化残量和一致全局切线组装 |
+| `src/solvers/updated_lagrangian.py` | Newton 选项、直接/罚约束、线性增量、线搜索和迭代历史 |
 | `__init__.py` | 对应用层暴露稳定公共接口 |
 
 核心对象关系：
@@ -171,7 +186,7 @@ UpdatedLagrangianNewtonSolver
 
 ## 6. UL Cook membrane 应用层
 
-`cook_membrane_updated_lagrangian/run_cook_membrane_ul.py` 负责：
+`benchmark/cook_membrane_updated_lagrangian/run_cook_membrane_ul.py` 负责：
 
 1. 建立梯形 Cook 几何和中心积分胞；
 2. 根据分辨率构造 RKPM 数据；
@@ -183,7 +198,7 @@ UpdatedLagrangianNewtonSolver
 8. 恢复位移、`J`、Cauchy 应力和压力；
 9. 写出单算例结果及多网格收敛数据。
 
-UL Cook 输出默认进入 `cook_membrane_updated_lagrangian/results_updated_lagrangian/`，不会写入 TL Cook 的 `results/`。
+UL Cook 输出默认进入 `benchmark/cook_membrane_updated_lagrangian/results_updated_lagrangian/`，不会写入 TL Cook 的 `results/`。
 
 ## 7. UL 三维 punch 应用层
 
@@ -221,7 +236,7 @@ UL Cook 输出默认进入 `cook_membrane_updated_lagrangian/results_updated_lag
 
 `UpdatedLagrangianRKPMAssembler` 初始化时预计算每个积分点的局部自由度，并建立全局 3×3 BSR 块拓扑及其块索引。组装时残量使用连续 NumPy 数组；需要切线时仅将预分配的 BSR `data` 清零并写入新数值，而不是在迭代中构造 Python 三元组列表或重新排序稀疏结构。
 
-对三维 Punch Neo-Hookean，`common/updated_lagrangian/numba_punch.py` 提供可选 Numba 后端：支持域、梯度和 Hessian 被打包为连续数组，积分点按 chunk 并行，内核使用线程私有局部缓冲区，再由 Python 层进行确定性归并。进程级并行和内核线程数分别由 `--workers` 与 `--assembly-threads` 控制；前者适合不同 `(method, level)` 组，后者加速单个大组装，不能同时无限增大。
+对三维 Punch Neo-Hookean，`src/assemble/numba_punch.py` 提供可选 Numba 后端：支持域、梯度和 Hessian 被打包为连续数组，积分点按 chunk 并行，内核使用线程私有局部缓冲区，再由 Python 层进行确定性归并。进程级并行和内核线程数分别由 `--workers` 与 `--assembly-threads` 控制；前者适合不同 `(method, level)` 组，后者加速单个大组装，不能同时无限增大。
 
 ### 7.4 后处理数据流
 
@@ -240,7 +255,7 @@ UL Cook 输出默认进入 `cook_membrane_updated_lagrangian/results_updated_lag
         └── 参考 STRUCTURED_GRID VTK 点字段
 ```
 
-Newton 离散残差达到容限后、进入上述后处理之前，还有一层状态验收：控制体棱点及节点间子单元中心的 `det(F)` 必须为正，约束切线的零点附近谱不得出现超过容限的负值。失败状态不会进入已接受的 summary、云图、VTK 或后续荷载的初值数据流；诊断数据单独保存以供复核。
+Newton 离散残差达到容限后、进入上述后处理之前，还会计算控制体棱点及节点间子单元中心的 `det(F)`，并检查约束切线的零点附近谱。积分点外负 `J` 仅写入 `state_validation_warnings`，不改变 Newton 收敛状态、不阻断 summary/云图/VTK 和后续荷载初值；只有超过容限的负切线模态仍会拒绝状态。积分点本构处仍要求 `J>0`，因为 Punch Neo-Hookean 含 `log(J)`。
 
 PNG 使用 `nodes + displacement` 作为绘图表面；VTK 使用参考节点作为 `POINTS`，并保存位移矢量，以便 ParaView 正确执行 `Warp By Vector`。
 
@@ -273,7 +288,7 @@ PVD 使用扭转角（度）作为时间值。导出器不导入求解器，也�
 
 ## 9. VTK 架构
 
-公共接口位于 `common/write_rkpm_vtk.py`：
+公共接口位于 `src/data_io/vtk.py`：
 
 - `write_point_data_vtk()`：二维 structured/unstructured 点数据；
 - `write_point_data_vtk_3d()`：三维 Cartesian `STRUCTURED_GRID`；
@@ -314,7 +329,7 @@ twist 还应保存 `load_step_fields.npz`。存在该归档时，`vtk_load_steps
 - `test_cook_membrane_updated_lagrangian.py`：Cook 几何、载荷和边界；
 - `test_punch_full_ul.py`：全模型体积、RKPM 再现、载荷合力、边界、并行分组、压力/张量投影和 common VTK 写出。
 - `test_twist_updated_lagrangian.py`：方柱几何、360° 顶面位移、非齐次直接边界求解器路径，以及逐步场 NPZ/VTK/PVD 的往返校验。正式 twist 算例本身使用罚约束。
-- `sin-cos/test_nsrkpmdev.py`：二维 RKPM 再现、PPS 对称半正定性、仿射
+- `benchmark/sin-cos/main/test_nsrkpmdev.py`：二维 RKPM 再现、PPS 对称半正定性、仿射
   patch 一致性、独立缩放开关和线性求解。
 
 旧二维和三维小变形测试分别保留在各算例目录。2026-08-20 实测总基线为 108 项测试，全部通过。
@@ -323,12 +338,12 @@ twist 还应保存 `load_step_fields.npz`。存在该归档时，`vtk_load_steps
 
 | 修改位置 | 必须复核的范围 |
 | --- | --- |
-| `common/updated_lagrangian/material.py` | 二维/三维材料测试、Cook、punch |
-| `common/updated_lagrangian/assembly.py` | 方向切线、Newton 收敛、最小 `J` |
-| `common/updated_lagrangian/newton.py` | 所有 UL 算例的残差历史和载荷续算 |
-| `sin-cos/nsrkpmdev.py` / `nsrkpmdev_pps.py` | 二维小变形三种基线、PPS patch test、cantilever 收敛 |
+| `src/materials/updated_lagrangian.py` | 二维/三维材料测试、Cook、punch |
+| `src/assemble/updated_lagrangian.py` | 方向切线、Newton 收敛、最小 `J` |
+| `src/solvers/updated_lagrangian.py` | 所有 UL 算例的残差历史和载荷续算 |
+| `src/approximation/meshfree/nsrkpmdev.py` / `variants.py` | 二维小变形三种基线、PPS patch test、cantilever 收敛 |
 | `rkpm3d_common.py` | 三维小变形测试和 punch 全模型几何基类 |
-| `write_rkpm_vtk.py` | 二维 RKPM、三维块、punch 和 twist 时间序列 VTK |
+| `src/data_io/vtk.py` | 二维 RKPM、三维块、punch 和 twist 时间序列 VTK |
 | `export_twist_vtk_series.py` | twist NPZ schema、manifest、PVD 和所有逐步 VTK |
 | Cook/punch/twist 应用脚本 | 对应算例、汇总脚本和结果 schema |
 
@@ -336,11 +351,19 @@ twist 还应保存 `load_step_fields.npz`。存在该归档时，`vtk_load_steps
 
 ## 13. 当前技术边界
 
-- 尚未正式打包，应用脚本仍使用 `sys.path` 接入公共模块。
-- 依赖没有通过 `pyproject.toml` 或 lock 文件声明。
+- 已采用 `pyproject.toml` 和 `src` 标准包布局；历史独立算例为了
+  支持直接执行，仍临时将仓库 `src` 加入 `sys.path`。
+- `src/preprocessing/legacy_2d_geometry.py` 和 `src/preprocessing/boundaries.py` 已承接
+  历史二维网格、Voronoi 体积、邻域表和边界分类。Jacobian、约束和求解循环迁至
+  `src/solvers/legacy_2d.py`，制造解与 L2/RMS 误差迁至 `src/verification/legacy_2d.py`；
+  公共场恢复和统计位于 `src/postprocessing/fields.py`、`metrics.py`，历史文本写出迁至
+  `src/data_io/legacy_text.py`。具体绘图属于 benchmark，`src/postprocessing/legacy_2d.py`
+  仅通过延迟导入提供旧 API 兼容。
+- 现代二维 RKPM 组合类已将核函数、基函数、积分胞和稳定化策略拆出，但仍包含
+  一部分小变形组装/边界职责；下一阶段应把稳定化项进一步下沉到 `integration`。
 - 高阶稳定化和密集支持域在细网格下计算/内存成本较高。
 - 多进程能并行方法或网格组，但单个大算例仍主要是单进程稀疏组装与直接求解。
 - 结果目录较大，Git 跟踪策略尚未统一；删除前必须区分临时缓存和验证基准。
-- 旧 `twist_updated_lagrangian/results_360deg/` 未持久化逐步场，精确动画需要重新完成正式求解。
+- 旧 `benchmark/twist_updated_lagrangian/results_360deg/` 未持久化逐步场，精确动画需要重新完成正式求解。
 - 压力投影稳定化目前仅实现于二维小变形 `NSRKPMDEV_PPS`；TL、UL 和三维
   方法仍使用各自原有稳定化定义。

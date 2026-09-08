@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT/"common"))
+sys.path.insert(0, str(ROOT/"src"))
 
 from updated_lagrangian import (  # noqa: E402
     ULNewtonOptions,
@@ -15,9 +15,20 @@ from updated_lagrangian import (  # noqa: E402
     UpdatedLagrangianNeoHookean,
     UpdatedLagrangianRKPMAssembler,
 )
-from updated_lagrangian.voigt import (  # noqa: E402
+from approximation.meshfree.geometry import RkpmApproximationData  # noqa: E402
+from core import ComputationalModel  # noqa: E402
+from core.tensor import (  # noqa: E402
     strain_to_voigt,
     stress_to_voigt,
+)
+from integration import NodalIntegrationData  # noqa: E402
+from solvers import (  # noqa: E402
+    AlgebraicSolveResult,
+    LinearSystemSolver,
+    NonlinearConstraintHandler,
+    PrescribedDofConstraints,
+    ULArcLengthOptions,
+    UpdatedLagrangianArcLengthSolver,
 )
 
 
@@ -41,12 +52,25 @@ def synthetic_spatial_assembler(
     volume = np.full(4, 0.175)
     moment = np.tile(
         np.array([[0.11, 0.025], [0.025, 0.08]]), (4, 1, 1))
-    return UpdatedLagrangianRKPMAssembler(
+    nodes = np.zeros((4, 2))
+    model = ComputationalModel(
+        nodes=nodes,
+        integration_data=NodalIntegrationData(
+            indices=np.arange(4),
+            volumes=volume,
+            first_moments=np.zeros((4, 2)),
+            second_moments=moment,
+        ),
+    )
+    approximation = RkpmApproximationData.from_arrays(
+        evaluation_points=nodes,
         supports=supports,
         gradients=gradients,
         hessians=hessians,
-        integration_volume=volume,
-        centered_second_moment=moment,
+    )
+    return UpdatedLagrangianRKPMAssembler(
+        model=model,
+        approximation=approximation,
         material=UpdatedLagrangianNeoHookean(384.615384615, 833.333333333),
         stabilization_scale=stabilization_scale,
         stabilization_mode=stabilization_mode,
@@ -175,7 +199,10 @@ class TestUpdatedLagrangianAssembly(unittest.TestCase):
             assembler, force, fixed_dofs=fixed,
             options=ULNewtonOptions(
                 load_steps=2, maximum_iterations=15,
-                residual_tolerance=1.0e-10),
+                residual_tolerance=1.0e-10,
+                line_search_reduction=0.5,
+                minimum_step_length=1.0e-7,
+                armijo_coefficient=1.0e-4),
             iteration_callback=reported_iterations.append)
         result = solver.solve()
         self.assertEqual(reported_iterations, list(result.iterations))
@@ -185,6 +212,135 @@ class TestUpdatedLagrangianAssembly(unittest.TestCase):
         self.assertLess(abs(state.residual[free_dof]), 1.0e-9)
         self.assertGreater(
             result.displacement_coefficients.ravel()[free_dof], 0.0)
+
+    def test_newton_solver_requires_explicit_options(self):
+        assembler = synthetic_spatial_assembler(0.0)
+        with self.assertRaisesRegex(ValueError, "requires explicit ULNewtonOptions"):
+            UpdatedLagrangianNewtonSolver(
+                assembler, np.zeros(assembler.num_dofs),
+                fixed_dofs=np.arange(assembler.num_dofs),
+            )
+
+    def test_newton_solver_accepts_injected_constraint_and_linear_solvers(self):
+        assembler = synthetic_spatial_assembler(0.0)
+        force = np.zeros(assembler.num_dofs)
+        free_dof = 2
+        force[free_dof] = 0.02
+        fixed = np.setdiff1d(np.arange(assembler.num_dofs), [free_dof])
+        constraints = NonlinearConstraintHandler(
+            assembler.num_dofs,
+            fixed_dofs=PrescribedDofConstraints(
+                fixed, np.zeros(fixed.size), assembler.num_dofs),
+        )
+        solver = UpdatedLagrangianNewtonSolver(
+            assembler, force,
+            constraints=constraints,
+            linear_solver=LinearSystemSolver(equilibrate=True),
+            options=ULNewtonOptions(
+                load_steps=2, maximum_iterations=15,
+                residual_tolerance=1.0e-10,
+                line_search_reduction=0.5,
+                minimum_step_length=1.0e-7,
+                armijo_coefficient=1.0e-4),
+        )
+
+        result = solver.solve()
+
+        state = assembler.assemble(
+            result.displacement_coefficients,
+            external_force=force, need_tangent=False)
+        self.assertLess(abs(state.residual[free_dof]), 1.0e-9)
+        self.assertIs(solver.constraints, constraints)
+
+    def test_newton_solver_rejects_unconverged_linear_increment(self):
+        class UnconvergedLinearSolver:
+            def solve(self, system):
+                size = system.right_hand_side.size
+                return AlgebraicSolveResult(
+                    solution=np.zeros(size),
+                    residual=np.ones(size),
+                    residual_norm=1.0,
+                    relative_residual=1.0,
+                    converged=False,
+                )
+
+        assembler = synthetic_spatial_assembler(0.0)
+        force = np.zeros(assembler.num_dofs)
+        force[2] = 0.02
+        fixed = np.setdiff1d(np.arange(assembler.num_dofs), [2])
+        solver = UpdatedLagrangianNewtonSolver(
+            assembler,
+            force,
+            fixed_dofs=fixed,
+            linear_solver=UnconvergedLinearSolver(),
+            options=ULNewtonOptions(
+                load_steps=1,
+                maximum_iterations=15,
+                residual_tolerance=1.0e-10,
+                line_search_reduction=0.5,
+                minimum_step_length=1.0e-7,
+                armijo_coefficient=1.0e-4),
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "did not converge"):
+            solver.solve()
+
+    def test_arc_length_solver_satisfies_equilibrium_and_spherical_constraint(self):
+        assembler = synthetic_spatial_assembler(0.0)
+        force = np.zeros(assembler.num_dofs)
+        free_dof = 2
+        force[free_dof] = 0.02
+        fixed = np.setdiff1d(np.arange(assembler.num_dofs), [free_dof])
+        radius = 0.05
+        solver = UpdatedLagrangianArcLengthSolver(
+            assembler,
+            force,
+            fixed_dofs=fixed,
+            options=ULArcLengthOptions(
+                arc_steps=1,
+                arc_length=radius,
+                load_scale=0.1,
+                maximum_iterations=20,
+                residual_tolerance=1.0e-10,
+                constraint_tolerance=1.0e-10,
+            ),
+        )
+
+        result = solver.solve()
+
+        self.assertGreater(result.load_factor, 0.0)
+        state = assembler.assemble(
+            result.displacement_coefficients,
+            external_force=result.load_factor*force,
+            need_tangent=False,
+        )
+        self.assertLess(abs(state.residual[free_dof]), 1.0e-9)
+        du = result.displacement_coefficients.ravel()[free_dof]
+        metric = du**2+(0.1*result.load_factor)**2
+        self.assertAlmostEqual(metric, radius**2, places=10)
+        self.assertLess(
+            result.iterations[-1].relative_arc_constraint, 1.0e-10)
+
+    def test_arc_length_solver_rejects_load_dependent_direct_values(self):
+        assembler = synthetic_spatial_assembler(0.0)
+        fixed = np.arange(assembler.num_dofs)
+        solver = UpdatedLagrangianArcLengthSolver(
+            assembler,
+            np.zeros(assembler.num_dofs),
+            fixed_dofs=fixed,
+            prescribed_values=lambda load: np.full(fixed.size, load),
+            options=ULArcLengthOptions(
+                arc_steps=1,
+                arc_length=0.1,
+                load_scale=1.0,
+                maximum_iterations=5,
+                residual_tolerance=1.0e-8,
+                constraint_tolerance=1.0e-8,
+            ),
+        )
+
+        with self.assertRaisesRegex(NotImplementedError, "load-independent"):
+            solver.solve()
 
 
 if __name__ == "__main__":

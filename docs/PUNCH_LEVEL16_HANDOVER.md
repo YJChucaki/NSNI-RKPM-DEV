@@ -1,7 +1,7 @@
 # 交接文档：punch_hyperelastic 算例 level16（17×17×9）计算
 
 > 撰写时间：2026-08-19
-> 适用范围：`punch_hyperelastic/`（超弹性三维 punch，Total-Lagrangian 全拉格朗日 RKPM）
+> 适用范围：`benchmark/punch_hyperelastic/`（超弹性三维 punch，Total-Lagrangian 全拉格朗日 RKPM）
 > 状态：**部分完成，本文档描述当前进度、已交付结果与续算方法**
 
 ---
@@ -10,7 +10,7 @@
 
 补齐 `punch_hyperelastic` 超弹性 punch 算例在 **level16 网格（17×17×9 节点，mesh_level=16，即 `--levels 17`）** 下 NIRKPM 与 NSRKPMDEV 两个方法的收敛结果（80/160/240/320 MPa 四个压力）。此前该网格只有 `NSRKPM-17x17x9-p80MPa`（见 `results/formal/`）。
 
-## 2. 代码改动（本次会话内，均在 `punch_hyperelastic/run_punch.py`）
+## 2. 代码改动（本次会话内，均在 `benchmark/punch_hyperelastic/run_punch.py`）
 
 ### 2.1 续算因子对齐（改动 A，关键修复）
 - **问题**：`solve_adaptive` 压力续算时，初值传入上一压力的解，但载荷因子从 0 重新开始。上一压力的解恰好平衡 `prev_pressure/pressure` 的载荷，导致首个目标步（λ=0.05）初始残差达 `(0.5−0.05)·f_ext`，高载下必然拒步死循环。
@@ -25,7 +25,7 @@
 - 新增 `--poisson-ratio`（默认 None → κ=400889.806 近不可压基准）；给定 ν 时按 `κ = 2μ(1+ν)/(3(1−2ν))` 换算（μ=80.194 不变），结果文件夹追加 `-nu<value>` 后缀。
 
 ### 2.3 解析化三阶切线导数（上一轮工作，已提交 `365e4ef`）
-- `common/hyperelastic/neo_hookean.py`：`PunchNeoHookean.tangent_derivative` 由中心差分改为闭式解析（total/isochoric/volumetric 三通道），基类 FD 保留为 `tangent_derivative_finite_difference`。已提交并推送 `origin/main`。
+- `src/materials/neo_hookean.py`：`PunchNeoHookean.tangent_derivative` 由中心差分改为闭式解析（total/isochoric/volumetric 三通道），基类 FD 保留为 `tangent_derivative_finite_difference`。已提交并推送 `origin/main`。
 
 ## 3. 运行配置与命令
 
@@ -33,29 +33,29 @@
 
 ```bash
 # 首轮：NIRKPM 160/240/320（80 已有结果，用其做种子）
-./venv/bin/python punch_hyperelastic/run_punch.py --levels 17 --methods NIRKPM \
+./venv/bin/python benchmark/punch_hyperelastic/run_punch.py --levels 17 --methods NIRKPM \
   --pressures 160,240,320 \
-  --initial-field punch_hyperelastic/results/NIRKPM-17x17x9-p80MPa --initial-pressure 80 \
+  --initial-field benchmark/punch_hyperelastic/results/NIRKPM-17x17x9-p80MPa --initial-pressure 80 \
   --penalty-factor 100
 
 # NSRKPMDEV 80/160（从零开始，链内续算）
-./venv/bin/python punch_hyperelastic/run_punch.py --levels 17 --methods NSRKPMDEV \
+./venv/bin/python benchmark/punch_hyperelastic/run_punch.py --levels 17 --methods NSRKPMDEV \
   --pressures 80,160,240,320 --penalty-factor 100
 
 # 补算 NSRKPMDEV-320（种子 NSRKPMDEV-160，因子 0.5）
-./venv/bin/python punch_hyperelastic/run_punch.py --levels 17 --methods NSRKPMDEV \
+./venv/bin/python benchmark/punch_hyperelastic/run_punch.py --levels 17 --methods NSRKPMDEV \
   --pressures 320 \
-  --initial-field punch_hyperelastic/results/NSRKPMDEV-17x17x9-p160MPa --initial-pressure 160 \
+  --initial-field benchmark/punch_hyperelastic/results/NSRKPMDEV-17x17x9-p160MPa --initial-pressure 160 \
   --penalty-factor 100
 
 # ν=0.3 诊断（快速，9x9x5）
-./venv/bin/python punch_hyperelastic/run_punch.py --levels 9 --methods NIRKPM \
+./venv/bin/python benchmark/punch_hyperelastic/run_punch.py --levels 9 --methods NIRKPM \
   --pressures 80,160,240,320 --poisson-ratio 0.3 --penalty-factor 100
 ```
 
 ## 4. 结果清单与路径
 
-**结果根目录**：`punch_hyperelastic/results/`（每个算例一个文件夹，内含 `summary.json`、`nodes_mm.txt`、`displacement_mm.txt`、`displacement_coefficients_mm.txt`、`pressure_mpa.txt`、`jacobian.txt`、`newton_history.csv`、云图 PNG）
+**结果根目录**：`benchmark/punch_hyperelastic/results/`（每个算例一个文件夹，内含 `summary.json`、`nodes_mm.txt`、`displacement_mm.txt`、`displacement_coefficients_mm.txt`、`pressure_mpa.txt`、`jacobian.txt`、`newton_history.csv`、云图 PNG）
 
 ### 4.1 已完成（6/8）
 
@@ -94,7 +94,7 @@
 2. **NIRKPM 无稳定化**：直接节点积分欠积分，切线含近奇异方向（实测 u=0 仅 6 个刚体零模态，由罚函数约束），Newton 每步 37–61 次迭代线性爬行；高载区偶发拒步靠减半增量通过，属正常自适应行为。
 3. **改进方向**（未实施）：secant predictor、初始增量按 `0.05·μ/κ` 缩放、`max_iterations` 提到 100、F-bar 体积投影（根治近不可压锁死+沙漏）。
 
-## 6. 日志文件（`punch_hyperelastic/results/`）
+## 6. 日志文件（`benchmark/punch_hyperelastic/results/`）
 
 - `level16_run.log`：第一轮（NIRKPM-80 完成后在 160 卡死）
 - `level16_run_A.log`：修复 A 后 NIRKPM 160/240/320（含 09:00 自动停止记录）

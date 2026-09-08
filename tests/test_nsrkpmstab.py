@@ -5,9 +5,10 @@ from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"common"))
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"cantilever"))
-import nsni_pd_libs as ns
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"src"))
+sys.path.insert(0, str(
+    Path(__file__).resolve().parents[1]/"benchmark"/"cantilever"))
+from approximation import meshfree as ns
 import nsni_pd_run_cantilever as cantilever
 
 

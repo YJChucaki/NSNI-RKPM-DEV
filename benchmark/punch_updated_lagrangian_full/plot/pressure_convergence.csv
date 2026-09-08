@@ -1,0 +1,5 @@
+method,mesh,full_level,pressure_mpa,compression_percent,minimum_integration_jacobian
+NSRKPM,punch_tet4_uniform_9.msh,8,80.0,1.2988152034356981,0.9974858683832525
+NSRKPM,punch_tet4_uniform_9.msh,8,160.0,2.6080924773506666,0.9949409427846407
+NSRKPM,punch_tet4_uniform_9.msh,8,240.0,3.928211193151495,0.9923732770786156
+NSRKPM,punch_tet4_uniform_9.msh,8,320.0,5.25931027040966,0.9897883876634593

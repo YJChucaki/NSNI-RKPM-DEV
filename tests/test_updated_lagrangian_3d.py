@@ -3,21 +3,30 @@ from __future__ import annotations
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT/"common"))
+sys.path.insert(0, str(ROOT/"src"))
 
 from updated_lagrangian import (  # noqa: E402
+    ASSEMBLY_BACKENDS,
     UpdatedLagrangianRKPMAssembler,
     UpdatedLagrangianPunchNeoHookean,
 )
-from updated_lagrangian.voigt import strain_to_voigt, stress_to_voigt  # noqa: E402
-from updated_lagrangian.kinematics import deviatoric  # noqa: E402
+from approximation.meshfree.geometry import RkpmApproximationData  # noqa: E402
+from core import ComputationalModel  # noqa: E402
+from core.tensor import strain_to_voigt, stress_to_voigt  # noqa: E402
+from integration import NodalIntegrationData  # noqa: E402
+from formulations.updated_lagrangian.kinematics import deviatoric  # noqa: E402
+from acceleration.numba import punch_assembly as numba_punch  # noqa: E402
+from assemble import taichi_punch  # noqa: E402
 
 
-def synthetic_3d_assembler(stabilization_scale=0.0, mode="none"):
+def synthetic_3d_assembler(
+        stabilization_scale=0.0, mode="none", assembly_backend="auto",
+        assembly_threads=1):
     signs = np.array([
         [sx, sy, sz]
         for sx in (-1.0, 1.0)
@@ -29,16 +38,30 @@ def synthetic_3d_assembler(stabilization_scale=0.0, mode="none"):
         hessian[particle, 0, 1] = hessian[particle, 1, 0] = sx*sy/8.0
         hessian[particle, 0, 2] = hessian[particle, 2, 0] = sx*sz/8.0
         hessian[particle, 1, 2] = hessian[particle, 2, 1] = sy*sz/8.0
-    return UpdatedLagrangianRKPMAssembler(
+    nodes = np.zeros((8, 3))
+    model = ComputationalModel(
+        nodes=nodes,
+        integration_data=NodalIntegrationData(
+            indices=np.arange(8),
+            volumes=np.full(8, 0.125),
+            first_moments=np.zeros((8, 3)),
+            second_moments=np.tile(np.eye(3)*0.04, (8, 1, 1)),
+        ),
+    )
+    approximation = RkpmApproximationData.from_arrays(
+        evaluation_points=nodes,
         supports=[np.arange(8, dtype=int) for _ in range(8)],
         gradients=[gradient.copy() for _ in range(8)],
         hessians=[hessian.copy() for _ in range(8)],
-        integration_volume=np.full(8, 0.125),
-        centered_second_moment=np.tile(np.eye(3)*0.04, (8, 1, 1)),
+    )
+    return UpdatedLagrangianRKPMAssembler(
+        model=model,
+        approximation=approximation,
         material=UpdatedLagrangianPunchNeoHookean(80.194, 400889.806),
         stabilization_scale=stabilization_scale,
         stabilization_mode=mode,
-        dimension=3)
+        assembly_backend=assembly_backend,
+        assembly_threads=assembly_threads)
 
 
 class TestUpdatedLagrangianPunchMaterial(unittest.TestCase):
@@ -95,6 +118,62 @@ class TestUpdatedLagrangianPunchMaterial(unittest.TestCase):
             stress_derivative, response.tangent @ direction,
             rtol=3.0e-6, atol=3.0e-4)
 
+    def finite_difference_tangent_derivative(
+            self, deformation, channel, relative_step=1.0e-7):
+        engineering = strain_to_voigt(
+            0.5*(deformation.T @ deformation-np.eye(3)))
+        step = relative_step*max(1.0, float(np.linalg.norm(engineering)))
+        result = np.empty((6, 6, 6))
+        for component in range(6):
+            plus = engineering.copy()
+            minus = engineering.copy()
+            plus[component] += step
+            minus[component] -= step
+            plus_response = self.material._evaluate_from_engineering_strain(plus)
+            minus_response = self.material._evaluate_from_engineering_strain(minus)
+            plus_tangent = (
+                plus_response.tangent_iso
+                if channel == "isochoric" else plus_response.tangent)
+            minus_tangent = (
+                minus_response.tangent_iso
+                if channel == "isochoric" else minus_response.tangent)
+            result[:, :, component] = (
+                plus_tangent-minus_tangent)/(2.0*step)
+        return result
+
+    def test_analytic_third_derivative_matches_finite_difference(self):
+        deformations = (
+            self.F,
+            np.array([
+                [1.0, 0.35, 0.0],
+                [0.0, 0.9, 0.1],
+                [0.05, 0.0, 1.0],
+            ]),
+            np.diag([1.25, 0.85, 0.95]),
+        )
+        for channel in ("total", "isochoric"):
+            for deformation in deformations:
+                with self.subTest(channel=channel, deformation=deformation):
+                    analytic = self.material.tangent_derivative(
+                        deformation, channel=channel, relative_step=1.0e-7)
+                    finite = self.finite_difference_tangent_derivative(
+                        deformation, channel=channel, relative_step=1.0e-7)
+                    relative_error = (
+                        np.linalg.norm(analytic-finite)/np.linalg.norm(finite))
+                    self.assertLess(relative_error, 5.0e-6)
+
+    def test_analytic_third_derivative_preserves_public_interface(self):
+        first = self.material.tangent_derivative(
+            self.F, channel="total", relative_step=1.0e-4)
+        second = self.material.tangent_derivative(
+            self.F, channel="total", relative_step=1.0e-8)
+        self.assertEqual(first.shape, (6, 6, 6))
+        np.testing.assert_array_equal(first, second)
+        with self.assertRaisesRegex(ValueError, "channel"):
+            self.material.tangent_derivative(self.F, channel="volumetric")
+        with self.assertRaisesRegex(ValueError, "relative_step"):
+            self.material.tangent_derivative(self.F, relative_step=0.0)
+
 
 class TestUpdatedLagrangianThreeDimensionalAssembly(unittest.TestCase):
     def setUp(self):
@@ -141,6 +220,128 @@ class TestUpdatedLagrangianThreeDimensionalAssembly(unittest.TestCase):
         np.testing.assert_allclose(state.residual, 0.0, atol=1.0e-9)
         self.assertEqual(state.tangent.shape, (24, 24))
         self.assertAlmostEqual(state.minimum_jacobian, 1.0, places=14)
+
+    def test_bsr_topology_and_storage_are_reused(self):
+        assembler = synthetic_3d_assembler(
+            1.0, "isochoric", assembly_backend="python")
+        first = assembler.assemble(self.displacement, need_tangent=True)
+        data_identity = id(first.tangent.data)
+        first_values = first.tangent.data.copy()
+        second = assembler.assemble(self.displacement, need_tangent=True)
+        self.assertEqual(first.tangent.format, "bsr")
+        self.assertEqual(first.tangent.blocksize, (3, 3))
+        self.assertIs(first.tangent, second.tangent)
+        self.assertEqual(id(second.tangent.data), data_identity)
+        np.testing.assert_allclose(second.tangent.data, first_values)
+
+    def test_explicit_assembly_backend_selection(self):
+        self.assertEqual(ASSEMBLY_BACKENDS, ("python", "numba", "taichi_cpu"))
+        python = synthetic_3d_assembler(0.0, "none", assembly_backend="python")
+        self.assertEqual(python.assembly_backend_used, "python")
+        if numba_punch.AVAILABLE:
+            numba = synthetic_3d_assembler(0.0, "none", assembly_backend="numba")
+            self.assertEqual(numba.assembly_backend_used, "numba")
+        if taichi_punch.AVAILABLE:
+            taichi = synthetic_3d_assembler(0.0, "none", assembly_backend="taichi_cpu")
+            self.assertEqual(taichi.assembly_backend_used, "taichi_cpu")
+            backend = taichi._taichi_backend
+            self.assertFalse(hasattr(backend, "local_positions"))
+            self.assertEqual(
+                backend.block_positions.shape[0],
+                taichi.local_block_positions.size)
+            np.testing.assert_array_equal(
+                backend.block_offsets.to_numpy(),
+                taichi.local_block_offsets)
+            np.testing.assert_array_equal(
+                backend.block_positions.to_numpy(),
+                taichi.local_block_positions)
+            self.assertEqual(
+                backend.material_kind,
+                taichi_punch.MATERIAL_PUNCH_NEO_HOOKEAN)
+
+    @unittest.skipUnless(numba_punch.AVAILABLE, "optional Numba is not installed")
+    def test_numba_backend_matches_python_backend(self):
+        cases = ((0.0, "none"), (1.0, "full"), (1.0, "isochoric"))
+        for scale, mode in cases:
+            with self.subTest(mode=mode):
+                python_assembler = synthetic_3d_assembler(
+                    scale, mode, assembly_backend="python")
+                numba_assembler = synthetic_3d_assembler(
+                    scale, mode, assembly_backend="numba", assembly_threads=2)
+                python_state = python_assembler.assemble(
+                    self.displacement, need_tangent=True)
+                numba_state = numba_assembler.assemble(
+                    self.displacement, need_tangent=True)
+                np.testing.assert_allclose(
+                    numba_state.internal_force, python_state.internal_force,
+                    rtol=2.0e-12, atol=2.0e-9)
+                np.testing.assert_allclose(
+                    numba_state.tangent.toarray(),
+                    python_state.tangent.toarray(),
+                    rtol=2.0e-11, atol=2.0e-7)
+                self.assertAlmostEqual(
+                    numba_state.minimum_jacobian,
+                    python_state.minimum_jacobian, places=13)
+                self.assertAlmostEqual(
+                    numba_state.strain_energy,
+                    python_state.strain_energy, places=11)
+
+    @unittest.skipUnless(
+        taichi_punch.AVAILABLE and numba_punch.AVAILABLE,
+        "optional Taichi and Numba are not installed")
+    def test_backend_matrix_comparison_zero_and_finite_states(self):
+        """Compare residuals and tangent directional derivatives by backend."""
+        zero = np.zeros_like(self.displacement)
+        states = (("zero", zero), ("finite", self.displacement))
+        for scale, mode in ((0.0, "none"), (0.7, "full"), (0.7, "isochoric")):
+            py = synthetic_3d_assembler(scale, mode, assembly_backend="python")
+            nb = synthetic_3d_assembler(scale, mode, assembly_backend="numba")
+            ti_backend = synthetic_3d_assembler(
+                scale, mode, assembly_backend="taichi_cpu")
+            for state_name, displacement in states:
+                with self.subTest(state=state_name, mode=mode):
+                    py_state = py.assemble(displacement, need_tangent=True)
+                    nb_state = nb.assemble(displacement, need_tangent=True)
+                    ti_state = ti_backend.assemble(displacement, need_tangent=False)
+                    np.testing.assert_allclose(
+                        nb_state.residual, py_state.residual, rtol=2e-11, atol=2e-9)
+                    np.testing.assert_allclose(
+                        ti_state.residual, py.assemble(displacement, need_tangent=False).residual,
+                        rtol=2e-11, atol=2e-9)
+                    self.assertAlmostEqual(
+                        ti_state.minimum_jacobian, py_state.minimum_jacobian, places=12)
+                    self.assertAlmostEqual(
+                        ti_state.strain_energy, py_state.strain_energy, places=10)
+                    direction = self.direction.ravel()
+                    step = 2.0e-7
+                    plus = py.assemble(displacement + step*self.direction, need_tangent=False).residual
+                    minus = py.assemble(displacement - step*self.direction, need_tangent=False).residual
+                    numerical = (plus - minus)/(2.0*step)
+                    np.testing.assert_allclose(
+                        py_state.tangent @ direction, numerical,
+                        rtol=2e-5, atol=2e-6)
+                    np.testing.assert_allclose(
+                        nb_state.tangent @ direction, numerical,
+                        rtol=2e-5, atol=2e-6)
+                    if mode == "none":
+                        ti_tangent_state = ti_backend.assemble(
+                            displacement, need_tangent=True)
+                    else:
+                        # Stabilized punch tangents must stay in the Taichi
+                        # backend instead of silently using the Python path.
+                        with mock.patch.object(
+                                ti_backend, "_assemble_reference",
+                                side_effect=AssertionError(
+                                    "stabilized Taichi tangent fell back")):
+                            ti_tangent_state = ti_backend.assemble(
+                                displacement, need_tangent=True)
+                    np.testing.assert_allclose(
+                        ti_tangent_state.tangent @ direction, numerical,
+                        rtol=2e-5, atol=2e-6)
+                    np.testing.assert_allclose(
+                        ti_tangent_state.tangent.toarray(),
+                        nb_state.tangent.toarray(),
+                        rtol=2e-11, atol=2e-7)
 
 
 if __name__ == "__main__":

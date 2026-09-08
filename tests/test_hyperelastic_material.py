@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"common"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"src"))
 
 from hyperelastic import (  # noqa: E402
     ElguedjNeoHookean,

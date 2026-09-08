@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT/"cook_membrane_hyperelastic"))
+sys.path.insert(0, str(ROOT/"benchmark"/"cook_membrane_hyperelastic"))
 
 from run_cook_membrane import (  # noqa: E402
     CookMembraneReference,

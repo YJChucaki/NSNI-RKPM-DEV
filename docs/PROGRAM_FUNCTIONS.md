@@ -16,6 +16,11 @@ NSNI-RKPM-DEV 用于实现和比较下列再生核粒子法（RKPM）离散：
 `NSRKPMDEV_PPS` 当前只用于二维线弹性小变形；有限变形和三维方法仍使用前三种
 名称及原有公式，不应仅凭名称把 PPS 参数传入 TL/UL 求解器。
 
+结果职责已分层：`src/postprocessing/fields.py` 和 `metrics.py` 只提供公共场恢复、
+位移模、压力、L2/RMS 与收敛率统计；历史二维 TXT 写出使用
+`src/data_io/legacy_text.py`。PNG/Matplotlib 绘图属于各 `benchmark` 算例，旧的
+`postprocessing.legacy_2d` 导入仅是兼容薄包装器，不应作为新代码入口。
+
 当前支持：
 
 - 二维、三维小变形线弹性；
@@ -65,22 +70,21 @@ source venv/bin/activate
 ### 3.1 二维正弦制造解
 
 ```bash
-venv/bin/python sin-cos/nsni_pd_run.py
-venv/bin/python sin-cos/analyze_sin_cos_convergence.py
-venv/bin/python sin-cos/plot_rkpm_contours.py
+venv/bin/python benchmark/sin-cos/main/run_sin_cos.py
 ```
 
-用于验证分片统一、线性/二次再现、梯度、Hessian、误差收敛和三种基线稳定化策略。
+该算例只接受 Gmsh `.msh` 文件，并按 `CaseConfig -> run_case -> CaseResult`
+的新流程验证分片统一、梯度、Hessian、误差收敛和三种基线稳定化策略。
 
 ### 3.2 二维线弹性悬臂梁
 
 ```bash
-venv/bin/python cantilever/nsni_pd_run_cantilever.py \
+venv/bin/python benchmark/cantilever/nsni_pd_run_cantilever.py \
   --methods NSRKPMDEV_PPS --levels 0 1 2 3 \
   --nu 0.4999 --mesh-type uniform
-venv/bin/python cantilever/analyze_cantilever_convergence.py \
+venv/bin/python benchmark/cantilever/analyze_cantilever_convergence.py \
   --nu 0.4999 --mesh-type uniform
-venv/bin/python cantilever/plot_cantilever_contours.py \
+venv/bin/python benchmark/cantilever/plot_cantilever_contours.py \
   --level 3 --nu 0.4999 --mesh-type uniform
 ```
 
@@ -93,11 +97,11 @@ venv/bin/python cantilever/plot_cantilever_contours.py \
 导出四级位移和压力 VTK：
 
 ```bash
-venv/bin/python common/write_rkpm_vtk.py \
+venv/bin/python -m data_io.vtk \
   --case cantilever --methods NSRKPMDEV_PPS \
   --mesh-type uniform --levels 0 1 2 3 \
   --basis-order linear --ghost-layer false --nu 0.4999 \
-  --output-dir cantilever/vtk/NSRKPMDEV_PPS_nu0.4999
+  --output-dir benchmark/cantilever/vtk/NSRKPMDEV_PPS_nu0.4999
 ```
 
 每个 VTK 是参考坐标下的 `STRUCTURED_GRID`，包含 `displacement`、
@@ -106,9 +110,9 @@ venv/bin/python common/write_rkpm_vtk.py \
 ### 3.3 驱动腔
 
 ```bash
-venv/bin/python driven-cavity/nirkpm_driven_cavity.py
-venv/bin/python driven-cavity/nsrkpm_driven_cavity.py
-venv/bin/python driven-cavity/nsrkpmdev_driven_cavity.py
+venv/bin/python benchmark/driven-cavity/nirkpm_driven_cavity.py
+venv/bin/python benchmark/driven-cavity/nsrkpm_driven_cavity.py
+venv/bin/python benchmark/driven-cavity/nsrkpmdev_driven_cavity.py
 ```
 
 用于检查 RKPM 非插值边界约束和近不可压缩压力响应。
@@ -116,7 +120,7 @@ venv/bin/python driven-cavity/nsrkpmdev_driven_cavity.py
 ### 3.4 Patch Test
 
 ```bash
-venv/bin/python patch-test/nsrkpmdev_patch_test.py --degree 1 --strict
+venv/bin/python benchmark/patch-test/nsrkpmdev_patch_test.py --degree 1 --strict
 ```
 
 `--strict` 会在再现、残量或求解误差超限时返回失败状态，适合维护后的快速数值验收。
@@ -124,9 +128,9 @@ venv/bin/python patch-test/nsrkpmdev_patch_test.py --degree 1 --strict
 ### 3.5 三维不可压缩块
 
 ```bash
-venv/bin/python incompressible-block-3d/validate_rkpm3d.py
-venv/bin/python incompressible-block-3d/run_incompressible_block3d.py
-venv/bin/python incompressible-block-3d/run_full_block3d.py
+venv/bin/python benchmark/incompressible-block-3d/validate_rkpm3d.py
+venv/bin/python benchmark/incompressible-block-3d/run_incompressible_block3d.py
+venv/bin/python benchmark/incompressible-block-3d/run_full_block3d.py
 ```
 
 该目录还包含刚度秩、三维切片、收敛图和 VTK 后处理工具。
@@ -136,16 +140,16 @@ venv/bin/python incompressible-block-3d/run_full_block3d.py
 原 TL 实现继续保留：
 
 ```text
-common/hyperelastic/
-cantilever_hyperelastic/
-cook_membrane_hyperelastic/
-punch_hyperelastic/
+src/formulations/hyperelastic/
+benchmark/cantilever_hyperelastic/
+benchmark/cook_membrane_hyperelastic/
+benchmark/punch_hyperelastic/
 ```
 
 例如 TL Cook membrane：
 
 ```bash
-venv/bin/python cook_membrane_hyperelastic/run_cook_membrane.py \
+venv/bin/python benchmark/cook_membrane_hyperelastic/run_cook_membrane.py \
   --resolutions 4,8,16
 ```
 
@@ -156,7 +160,7 @@ venv/bin/python cook_membrane_hyperelastic/run_cook_membrane.py \
 ### 5.1 默认小算例
 
 ```bash
-venv/bin/python cook_membrane_updated_lagrangian/run_cook_membrane_ul.py
+venv/bin/python benchmark/cook_membrane_updated_lagrangian/run_cook_membrane_ul.py
 ```
 
 默认运行 `4×4`、NSRKPMDEV、罚边界的 UL Cook 算例。
@@ -166,15 +170,15 @@ venv/bin/python cook_membrane_updated_lagrangian/run_cook_membrane_ul.py
 直接边界下分别运行三种方法：
 
 ```bash
-venv/bin/python cook_membrane_updated_lagrangian/run_cook_membrane_ul.py \
+venv/bin/python benchmark/cook_membrane_updated_lagrangian/run_cook_membrane_ul.py \
   --resolutions 4,8,12,16 --method NIRKPM \
   --boundary-enforcement direct
 
-venv/bin/python cook_membrane_updated_lagrangian/run_cook_membrane_ul.py \
+venv/bin/python benchmark/cook_membrane_updated_lagrangian/run_cook_membrane_ul.py \
   --resolutions 4,8,12,16 --method NSRKPM \
   --boundary-enforcement direct
 
-venv/bin/python cook_membrane_updated_lagrangian/run_cook_membrane_ul.py \
+venv/bin/python benchmark/cook_membrane_updated_lagrangian/run_cook_membrane_ul.py \
   --resolutions 4,8,12,16 --method NSRKPMDEV \
   --boundary-enforcement direct
 ```
@@ -183,7 +187,7 @@ venv/bin/python cook_membrane_updated_lagrangian/run_cook_membrane_ul.py \
 
 ```bash
 venv/bin/python \
-  cook_membrane_updated_lagrangian/collect_direct_method_comparison.py
+  benchmark/cook_membrane_updated_lagrangian/collect_direct_method_comparison.py
 ```
 
 ### 5.3 指定 Poisson 比
@@ -191,7 +195,7 @@ venv/bin/python \
 保持剪切模量不变，使用 `nu=0.3`：
 
 ```bash
-venv/bin/python cook_membrane_updated_lagrangian/run_cook_membrane_ul.py \
+venv/bin/python benchmark/cook_membrane_updated_lagrangian/run_cook_membrane_ul.py \
   --resolutions 4,8,12 --method NSRKPMDEV \
   --poisson-ratio 0.3 --boundary-enforcement direct
 ```
@@ -209,6 +213,9 @@ venv/bin/python cook_membrane_updated_lagrangian/run_cook_membrane_ul.py \
 | `--minimum-load-increment` | 失败二分的停止下限 |
 | `--max-iterations` | 单个载荷步最大 Newton 次数 |
 | `--residual-tolerance` | 相对残差容限 |
+| `--line-search-reduction` | Armijo 失败后线搜索步长缩减因子 |
+| `--minimum-step-length` | 线搜索允许的最小步长 |
+| `--armijo-coefficient` | Armijo 充分下降系数 |
 | `--higher-tangent-step` | 稳定化材料高阶导数差分步长 |
 | `--output-root` | 独立输出根目录 |
 
@@ -223,66 +230,51 @@ venv/bin/python cook_membrane_updated_lagrangian/run_cook_membrane_ul.py \
 - 方法：`NIRKPM`、`NSRKPM`、`NSRKPMDEV`；
 - 目标网格：full level `4、8、12、16`；
 - 目标荷载：`80、160、240、320 MPa`；
-- 默认结果：`punch_updated_lagrangian_full/results_full_ul/`；2026-08-28 的 48 个原始批量结果归档在 `results_full_ul_multilevel_multiload_20260828/`。
+- 默认结果：`benchmark/punch_updated_lagrangian_full/result/`；旧版批量结果归档在
+  `results_full_ul_multilevel_multiload_20260828/`，不作为新 runner 的输入。
 
-### 6.2 三方法多进程计算
+### 6.2 三方法多荷载计算
 
-推荐命令：
+规范入口是 `main/run_punch.py`。请直接修改该脚本顶部 `CASE DEFINITION` 中的
+`METHODS`、`GRID_LEVELS`、`PRESSURES` 及求解参数；同一 `(method, grid_level)` 的
+多个压力会按升序连续续算，并复用 geometry、assembler、boundary 和单位载荷：
 
 ```bash
-venv/bin/python \
-  punch_updated_lagrangian_full/run_punch_full_ul.py \
-  --methods NIRKPM,NSRKPM,NSRKPMDEV \
-  --levels 4,8,12,16 --pressures 80,160,240,320 \
-  --workers 3 --assembly-backend numba --assembly-threads 0 \
-  --boundary-enforcement penalty \
-  --resume-existing \
-  --output-root \
-  punch_updated_lagrangian_full/results_full_ul
+venv/bin/python benchmark/punch_updated_lagrangian_full/main/run_punch.py
 ```
-
-并行原则：不同方法/网格组可由 `--workers` 并行，同组压力顺序续算。每个 `(method, level)` 只初始化一次 geometry、assembler、boundary 和单位载荷。`--assembly-backend numba` 在单个组内按积分点并行；`--assembly-threads 0` 会在多个进程之间分配可用核数。避免把 `--workers` 和 `--assembly-threads` 都设置为 CPU 总核数，否则会发生超额并行。
 
 ### 6.3 组装与材料性能路径
 
 三维 punch 组装器在初始化时预建局部自由度映射和 3×3 BSR 稀疏矩阵拓扑；后续 Newton 迭代只更新连续 BSR 数值块。对 Punch Neo-Hookean，解析 `dD/dE` 已替换稳定化切线中的差分三阶导数，外部调用接口仍保留 `tangent_derivative(F, channel, relative_step)`。
 
-Numba 后端将支持域、梯度、Hessian 打包为连续数组，并行计算积分点响应和局部切线；每个 chunk 先写线程私有缓冲，再归并到残量和 BSR 数值。`--assembly-chunk-size` 控制单个并行工作缓冲的积分点数，默认 `64`；通常先选择 Numba 后端和合理线程数，再考虑增大进程数。
+Numba 后端将支持域、梯度、Hessian 打包为连续数组，并行计算积分点响应和局部切线；每个 chunk 先写线程私有缓冲，再归并到残量和 BSR 数值。顶部 `ASSEMBLY_CHUNK_SIZE` 控制单个并行工作缓冲的积分点数，默认 `64`；通常先选择 Numba 后端和合理线程数，再考虑增大进程数。
 
 ### 6.4 断点续算
 
-保留原输出目录并再次加入 `--resume-existing`。程序只会考虑同时具有 `summary.json` 和 `displacement_coefficients_mm.txt` 的完整算例；默认还会在复用前执行积分点外 `J` 与切线稳定性验收。未通过的旧状态不会作为下一荷载初值。不要手工创建空 summary 来绕过计算。
+若需断点续算，请将压力列表从上一次成功压力开始重新提交到独立输出目录；当前
+规范 runner 不会读取旧版结果作为求解初值，避免把遗留 schema 混入新框架。
 
-### 6.5 状态有效性与稳定性验收
+### 6.5 状态诊断
 
-Newton 残差收敛后，程序默认执行两项独立验收：
+每个新结果的 `summary.json` 保存积分点 `J` 的最小/最大值、Newton 接受/拒绝步数、
+RKPM 再现误差和稳定化模式。积分点处 `J<=0` 时材料响应无定义，Newton 线搜索会
+自动缩步；请在提交正式结果前检查 `minimum_integration_jacobian` 和最终残差。
 
-- `--offgrid-jacobian-check`：在节点中心控制体的全部棱点计算 `det(F)`，其中各坐标均取相邻节点中点的子集也覆盖节点间子单元中心；默认要求严格大于 `--minimum-offgrid-jacobian=1e-8`；
-- `--tangent-stability-check`：对施加直接或罚边界约束后的切线，采用稀疏 shift-invert Lanczos 提取零点附近特征值；低于 `-1e-6` 的模态默认判为不稳定，可用 `--stability-eigenvalue-tolerance` 调整。
-
-通过验收的 `summary.json` 包含 `state_validation_passed`、积分点外最小 `J`、对应坐标、采样数和零点附近切线特征值。失败状态只写诊断 JSON 与拒绝位移系数，不写新的已接受 summary。`--no-offgrid-jacobian-check`、`--no-tangent-stability-check` 仅用于受控诊断。
-
-### 6.6 不重新求解的 surface 云图重绘
+### 6.6 不重新求解的场云图重绘
 
 ```bash
 venv/bin/python \
-  punch_updated_lagrangian_full/run_punch_full_ul.py \
-  --replot-existing --levels 4,8,12,16 \
-  --output-root \
-  punch_updated_lagrangian_full/results_full_ul
+  benchmark/punch_updated_lagrangian_full/plot/plot_results.py \
+  --result-root benchmark/punch_updated_lagrangian_full/result \
+  --output-dir benchmark/punch_updated_lagrangian_full/plot
 ```
 
 位移和压力绘制在变形后的六个外表面；每个算例独立计算 colorbar 范围。该命令只读取现有结果，不进行 Newton 求解。
 
 ### 6.7 不重新求解的 VTK 导出
 
-```bash
-venv/bin/python \
-  punch_updated_lagrangian_full/run_punch_full_ul.py \
-  --export-vtk-existing --levels 4,8,12,16 \
-  --output-root \
-  punch_updated_lagrangian_full/results_full_ul
-```
+VTK 在求解完成时由 `src.data_io.vtk` 自动写出；如需重新导出，请使用
+`main/run_punch.py` 重新生成目标状态，避免读取旧版文本结果。
 
 每个算例生成：
 
@@ -296,26 +288,26 @@ VTK 是 `STRUCTURED_GRID`，包含 `displacement`、`displacement_magnitude`、`
 
 ```bash
 venv/bin/python \
-  punch_updated_lagrangian_full/summarize_punch_results.py \
-  punch_updated_lagrangian_full/results_full_ul \
-  --levels 4,8,12,16
+  benchmark/punch_updated_lagrangian_full/plot/summarize_results.py \
+  --result-root benchmark/punch_updated_lagrangian_full/result
 
 venv/bin/python \
-  punch_updated_lagrangian_full/plot_level_convergence.py
+  benchmark/punch_updated_lagrangian_full/plot/plot_level_convergence.py
 ```
 
-汇总脚本只读取所选 level 的 `summary.json`。对需要同时呈现状态验收和 Figure-28 视觉参考值的比较，使用 `plot_validated_reference_comparison.py`；该参考值用于趋势对照，不应作为严格误差收敛阶。当前展示版可通过 `--omit-from-comparison NIRKPM:240` 移除指定方法/荷载的点，而不会删除原始算例。
+汇总和收敛脚本只读取 `framework=src-only` 的新 `summary.json`。Figure-28
+数值仅用于趋势对照，不应作为严格误差收敛阶。
 
 ## 7. Updated-Lagrangian 方柱扭转
 
-`twist_updated_lagrangian/run_twist_ul.py` 复现 `方柱扭转.tex` 的三维方柱
+`benchmark/twist_updated_lagrangian/run_twist_ul.py` 复现 `方柱扭转.tex` 的三维方柱
 大扭转算例：参考域为 `[-0.5,0.5]×[-0.5,0.5]×[0,6] mm`，材料参数为
 `mu=5704.7 MPa`、`K=283333 MPa`，底面固定，顶面绕 `z` 轴规定
 `360°` 非齐次目标位移，侧面自由。边界采用罚函数约束，文档建议的 `5×5×30`
 节点网格可这样运行：
 
 ```bash
-venv/bin/python twist_updated_lagrangian/run_twist_ul.py \
+venv/bin/python benchmark/twist_updated_lagrangian/run_twist_ul.py \
   --method NSRKPMDEV --nodes 5x5x30 \
   --penalty-factor 100 --initial-load-increment 0.005 \
   --maximum-load-increment 0.02
@@ -346,8 +338,8 @@ vtk_load_steps/twist_series.pvd
 如果长计算阶段只想保存紧凑归档，可加 `--no-write-load-step-vtk`；随后运行：
 
 ```bash
-venv/bin/python twist_updated_lagrangian/export_twist_vtk_series.py \
-  twist_updated_lagrangian/results_updated_lagrangian
+venv/bin/python benchmark/twist_updated_lagrangian/export_twist_vtk_series.py \
+  benchmark/twist_updated_lagrangian/results_updated_lagrangian
 ```
 
 参数既可给单个算例目录，也可给包含多个算例的结果根目录。该命令只读取
@@ -355,7 +347,7 @@ venv/bin/python twist_updated_lagrangian/export_twist_vtk_series.py \
 
 ### 7.2 旧正式结果的限制
 
-`twist_updated_lagrangian/results_360deg/` 中现有三种方法只保存了最终位移系数；
+`benchmark/twist_updated_lagrangian/results_360deg/` 中现有三种方法只保存了最终位移系数；
 `torque_twist_history.csv` 只有荷载因子、扭矩、能量和 `J` 范围，没有中间位移
 自由度。因此无法从旧数据精确输出每个荷载步的位移和压力，必须重新计算一次。
 禁止把最终位移按荷载因子缩放后作为非线性收敛路径。
@@ -367,7 +359,7 @@ venv/bin/python twist_updated_lagrangian/export_twist_vtk_series.py \
 
 1. 打开某算例的 `.vtk`；三维 punch 通常名为
    `displacement_pressure_fields.vtk`，二维 cantilever 位于
-   `cantilever/vtk/NSRKPMDEV_PPS_nu0.4999/`；
+   `benchmark/cantilever/vtk/NSRKPMDEV_PPS_nu0.4999/`；
 2. 点击 `Apply`；
 3. Representation 选择 `Surface`；
 4. 压力云图选择 `hydrostatic_pressure`；
@@ -422,20 +414,20 @@ p = -tr(sigma) / 3
 
 ```bash
 venv/bin/python -m unittest discover -s tests
-venv/bin/python -m unittest discover -s sin-cos -p 'test_*.py'
+venv/bin/python -m unittest discover -s benchmark/sin-cos/main -p 'test_*.py'
 venv/bin/python -m unittest discover -s driven-cavity -p 'test_*.py'
 venv/bin/python -m unittest discover -s incompressible-block-3d -p 'test_*.py'
 ```
 
-2026-08-20 完整执行上述四组命令：`tests/` 74 项、`sin-cos/` 12 项、
-`driven-cavity/` 1 项、`incompressible-block-3d/` 21 项，共 108 项全部通过。
+2026-08-20 完整执行上述四组命令：`tests/` 74 项、`benchmark/sin-cos/` 12 项、
+`benchmark/driven-cavity/` 1 项、`benchmark/incompressible-block-3d/` 21 项，共 108 项全部通过。
 2026-08-31 针对 PPS 改动执行：
 
 ```bash
 python3 -m unittest \
-  sin-cos/test_nsrkpmdev.py \
-  sin-cos/test_nirkpm.py \
-  sin-cos/test_nsrkpm.py
+  benchmark/sin-cos/main/test_nsrkpmdev.py \
+  benchmark/sin-cos/main/test_nirkpm.py \
+  benchmark/sin-cos/main/test_nsrkpm.py
 ```
 
 共 17 项全部通过。公共 VTK 导出器随后实际写出并校验了四个 cantilever

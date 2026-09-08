@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT/"punch_hyperelastic"))
+sys.path.insert(0, str(ROOT/"benchmark"/"punch_hyperelastic"))
 
 from run_punch import (  # noqa: E402
     PunchReference,

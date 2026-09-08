@@ -1,0 +1,5 @@
+method,mesh,full_level,pressure_mpa,compression_percent
+NSRKPM,punch_tet4_uniform_9,8,80.0,1.2988152034356981
+NSRKPM,punch_tet4_uniform_9,8,160.0,2.6080924773506666
+NSRKPM,punch_tet4_uniform_9,8,240.0,3.928211193151495
+NSRKPM,punch_tet4_uniform_9,8,320.0,5.25931027040966

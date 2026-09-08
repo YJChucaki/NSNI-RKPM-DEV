@@ -1,10 +1,10 @@
 # NSNI-RKPM-DEV 开发进度与交接记录
 
-> 状态快照：2026-08-31。本文记录当前工作区中已经实现、实测和归档的内容，作为后续开发的接续基线。仓库中未提交或被忽略的结果文件也可能属于有效工作成果，维护前不要批量删除。
+> 状态快照：2026-09-08。本文记录当前工作区中已经实现、实测和归档的内容，作为后续开发的接续基线。仓库中未提交或被忽略的结果文件也可能属于有效工作成果，维护前不要批量删除。
 
 三维 punch 的 level 16 补算已经完成；历史命令和核验记录仍保留在 [`PUNCH_LEVEL16_HANDOVER.md`](PUNCH_LEVEL16_HANDOVER.md)。当前没有正在运行的正式长时计算。下一项需要人工决定的长任务，是是否重新计算三种 `5×5×30` twist 正式算例，以补齐逐荷载步 VTK 时间序列。
 
-新增的 `twist_updated_lagrangian/` 已接入 UL 框架，用于复现方柱 `5×5×30`
+新增的 `benchmark/twist_updated_lagrangian/` 已接入 UL 框架，用于复现方柱 `5×5×30`
 网格的 `360°` 扭转；底面和随 `theta=lambda*2*pi` 变化的顶面通过重构 RKPM
 边界场上的罚约束施加。该算例输出 `summary.json`、Newton 历史、扭矩-转角/
 应变能历史、逐荷载步场归档、VTK/PVD 时间序列和变形表面云图，默认方法为
@@ -26,7 +26,8 @@ UL 实现没有覆盖或改写 TL 实现。Cook membrane 和三维 punch 均使�
 
 ### 2.1 二维小变形压力投影稳定化
 
-- [x] 新增独立方法类 `sin-cos/nsrkpmdev_pps.py::NSRKPMDEV_PPS`；原
+- [x] 新增 `NSRKPMDEV_PPS` 方法类（现归并至
+  `src/approximation/meshfree/variants.py`）；原
   `NSRKPMDEV` 默认保持 `Pressure_projection_scale=0`，两种方法可直接对照。
 - [x] 在线弹性小变形装配中实现压力波动算子
   `G=K(I-P)D` 和对称半正定稳定刚度
@@ -34,7 +35,7 @@ UL 实现没有覆盖或改写 TL 实现。Cook membrane 和三维 punch 均使�
   `tau_I=alpha h_I^2/K`，二维取 `h_I^2=V_I`。
 - [x] PPS 只在 `Use_linearized_model=True` 时装配；尚未扩展到 TL、UL 或
   三维 RKPM，非线性链路的 `NSRKPMDEV` 含义不变。
-- [x] `common/nsni_pd_libs.py` 的延迟加载入口、cantilever 运行器、收敛分析和
+- [x] `src/approximation/meshfree/legacy.py` 的延迟加载入口、cantilever 运行器、收敛分析和
   压力云图均已识别 `NSRKPMDEV_PPS`；cantilever 图表不再包含
   `NSRKPMstab` 结果。
 - [x] 在二维平面应变 cantilever、`nu=0.4999`、无 ghost、均匀网格
@@ -42,7 +43,7 @@ UL 实现没有覆盖或改写 TL 实现。Cook membrane 和三维 punch 均使�
   `1.8716e-4/4.9066e-5/1.2502e-5/3.0573e-6`，拟合阶 `1.9780`；相对原
   `NSRKPMDEV` 四级误差均降低约 `95.93%`。压力 L2 拟合阶由 `1.8011`
   变为 `1.8032`，说明本组参数下压力误差改善较小。
-- [x] `common/write_rkpm_vtk.py` 已支持当前
+- [x] `src/data_io/vtk.py` 已支持当前
   `NSRKPMDEV_PPS-cantilever-uniform-mesh_*` 目录名，并为四级网格生成
   `STRUCTURED_GRID` VTK；字段为 `displacement`、
   `displacement_magnitude` 和 `hydrostatic_pressure`。
@@ -52,7 +53,7 @@ UL 实现没有覆盖或改写 TL 实现。Cook membrane 和三维 punch 均使�
 
 ### 2.2 更新拉格朗日公共核心
 
-- [x] 新建 `common/updated_lagrangian/`，与 `common/hyperelastic/` 完全分离。
+- [x] 新建 `src/formulations/updated_lagrangian/`，与 `src/formulations/hyperelastic/` 完全分离。
 - [x] 实现二维平面应变和三维空间运动学。
 - [x] 实现可压缩 Neo-Hookean 与 Punch Neo-Hookean 材料响应。
 - [x] 将 PK2 应力和材料切线 push-forward 到当前构形中的 Cauchy 应力及空间切线。
@@ -60,13 +61,13 @@ UL 实现没有覆盖或改写 TL 实现。Cook membrane 和三维 punch 均使�
 - [x] 实现 `none`、`full`、`isochoric` 三种稳定化模式，对应 `NIRKPM`、`NSRKPM`、`NSRKPMDEV`。
 - [x] NSRKPMDEV 只稳定等容/偏量通道，不对体积通道作 Taylor 稳定化。
 - [x] 积分点位于积分胞形心，一阶矩为零；二阶矩进入高阶稳定化项。
-- [x] 稳定化材料三阶导数采用受控中心差分，整体残量切线通过方向导数测试。
-- [x] 实现分步 Newton、线搜索、直接边界、罚边界、自适应载荷增减和构形翻转检查。
+- [x] Punch Neo-Hookean 稳定化材料三阶导数已改为解析实现并保留原接口；其他材料仍可使用受控中心差分，整体残量切线通过方向导数测试。
+- [x] 实现分步 Newton、线搜索、直接边界、罚边界和自适应载荷增减；积分点外负 `J` 改为诊断警告，不再判不收敛或中断荷载续算，积分点本构仍保持 `J>0` 的定义域保护。
 - [x] 每个 Newton 迭代记录载荷步、载荷因子、残差、相对残差、位移增量、线搜索步长和最小 `J`。
 
 ### 2.3 Cook membrane 更新拉格朗日算例
 
-- [x] 新建 `cook_membrane_updated_lagrangian/`，不干扰 `cook_membrane_hyperelastic/` 中的 TL 算例。
+- [x] 新建 `benchmark/cook_membrane_updated_lagrangian/`，不干扰 `benchmark/cook_membrane_hyperelastic/` 中的 TL 算例。
 - [x] 实现梯形域、中心积分胞、RKPM 支持域和右边界 dead traction。
 - [x] 实现 `NIRKPM`、`NSRKPM`、`NSRKPMDEV` 三种方法。
 - [x] 支持直接边界和罚边界两种施加方式。
@@ -78,19 +79,23 @@ UL 实现没有覆盖或改写 TL 实现。Cook membrane 和三维 punch 均使�
 
 ### 2.4 三维近不可压缩 punch 全结构
 
-- [x] 活动实现为 `punch_updated_lagrangian_full/run_punch_full_ul.py`；计算域为 `[-1,1]×[-1,1]×[-0.5,0.5] mm`，不使用 `x=0` 对称约束，punch 加载面积为 `1 mm²`。
+- [x] 活动实现为 `benchmark/punch_updated_lagrangian_full/main/run_punch.py`；计算域为 `[-1,1]×[-1,1]×[-0.5,0.5] mm`，不使用 `x=0` 对称约束，punch 加载面积为 `1 mm²`。根目录 `run_punch_full_ul.py` 仅保留为兼容启动器。
+- [x] 2026-09-03 按 `sin-cos` 的 `main/plot/result/msh/generate_mesh` 职责重组
+  full punch。求解、材料、装配、约束和 Newton 只从 `src` 导入；收敛、节点和
+  reference 对比脚本统一位于 `plot/`，结果采用 `fields.npz`、`summary.json`、
+  `newton_history.csv` 和公共 VTK schema。
 - [x] 使用 Punch Neo-Hookean 参数 `mu=80.194 MPa`、`kappa=400889.806 MPa`；`UpdatedLagrangianPunchNeoHookean` 已提供总切线和 NSRKPMDEV 稳定化通道的解析三阶导数，仍保持既有材料接口。
 - [x] 完成 `NIRKPM`、`NSRKPM`、`NSRKPMDEV`，level `4/8/12/16`，压力 `80/160/240/320 MPa` 的 48 个原始全模型算例；同一 `(method, level)` 复用 geometry、assembler、boundary 和单位载荷，压力序列保持续算。
 - [x] 组装器在初始化时建立局部自由度映射和 3×3 BSR 块稀疏拓扑；Newton 迭代仅清零并更新块数值。Punch 专用 Numba 内核使用连续数组、积分点并行和分块归并，避免 Python `rows/columns/values` 热路径。
 - [x] `--resume-existing` 只复用完整且通过状态验收的状态；`--replot-existing` 与 `--export-vtk-existing` 可不重新 Newton 求解而重建云图和 VTK。
 - [x] Newton 收敛后增加积分点外 `det(F)` 检查和约束切线近零特征值检查；失败状态保留诊断而不进入已接受的续算路径。
-- [x] 位移与压力云图使用变形后的六个外表面；压力定义为 `p=-tr(sigma)/3`，边界节点由最近积分层三线性投影得到。48 个原始算例均可导出由 `common/write_rkpm_vtk.py` 写出的 `displacement_pressure_fields.vtk`。
+- [x] 位移与压力云图使用变形后的六个外表面；压力定义为 `p=-tr(sigma)/3`，边界节点由最近积分层三线性投影得到。48 个原始算例均可导出由 `src/data_io/vtk.py` 写出的 `displacement_pressure_fields.vtk`。
 
 ### 2.5 三维方柱 360° 扭转逐步场输出
 
 - [x] `solve_adaptively()` 保留每个已接受荷载步的真实收敛位移系数，不使用最终解线性缩放构造中间场。
 - [x] 每步按 `p=-tr(sigma)/3` 恢复压力，并将位移、压力和六分量 Cauchy 应力保存到 `load_step_fields.npz`。
-- [x] `export_twist_vtk_series.py` 复用 `common/write_rkpm_vtk.py`，生成连续编号的 `twist_XXXX.vtk`。
+- [x] `export_twist_vtk_series.py` 复用 `src/data_io/vtk.py`，生成连续编号的 `twist_XXXX.vtk`。
 - [x] 输出 `vtk_load_steps/twist_series.pvd`，以实际扭转角（度）作为 ParaView 时间坐标。
 - [x] 输出 `load_step_manifest.csv`，记录帧号、荷载因子、转角、文件名及位移/压力范围。
 - [x] 支持 `--no-write-load-step-vtk`：长计算结束时只保存紧凑归档，随后可在不重算 Newton 的情况下重新导出。
@@ -99,12 +104,34 @@ UL 实现没有覆盖或改写 TL 实现。Cook membrane 和三维 punch 均使�
 - [ ] 旧 `results_360deg/` 只有最终位移系数，不能精确恢复中间位移和压力。正式三方法时间序列必须重新计算一次，禁止用最终场缩放后冒充收敛路径。
 - [ ] 旧三方法正式计算累计约 `27.3 h`（NIRKPM 51、NSRKPM 42、NSRKPMDEV 49 个接受步）；重算前应安排计算资源和新的输出目录。
 
+### 2.6 Punch NSRKPM/NSRKPMDEV Taichi 切线与装配优化
+
+- [x] `src/assemble/taichi_punch.py` 已实现 Punch Neo-Hookean 的解析 Taichi
+  稳定化切线；`NSRKPM` 的 `full` 通道和 `NSRKPMDEV` 的 `isochoric` 通道均在
+  Taichi 内核中组装，不再调用 Python/Numba 切线作为正常路径。
+- [x] Taichi 后端的局部块位置由稠密 `n×m×m` 映射改为
+  `block_offsets + block_positions` 压缩存储，并复用残量阶段得到的空间梯度。
+- [x] 材料分派由运行时属性探测改为显式材料枚举；非 Punch 材料请求稳定化
+  切线时，在启动 Taichi 残量内核前回退到参考装配路径，避免重复计算。
+- [x] Taichi 离线编译缓存已启用。相同配置的新进程首次调用实测由约
+  `42.2 s` 降至 `2.83 s`。
+- [x] `9×9×5`、NSRKPMDEV Punch 小型性能基准中，Taichi 切线装配约
+  `0.154 s`，Numba（4 线程）约 `0.954 s`，加速约 `6.18×`；两者切线相对
+  误差为 `1.08e-17`。
+- [x] 2026-09-08 执行 `tests.test_updated_lagrangian_3d`、
+  `tests.test_punch_full_ul` 和 `tests.test_twist_updated_lagrangian` 共 40 项，
+  全部通过；测试覆盖零/有限位移、full/isochoric 两种稳定化模式、禁止隐式
+  Python 切线回退以及非 Punch 材料的提前回退路径。
+- [ ] 完整状态缓存、设备端归约、CUDA block size 和原子写优化暂未实施；当前
+  结论基于 CPU 后端，需在 CUDA 性能剖析证明瓶颈后再决定，避免增加无收益的
+  常驻内存或设备分支复杂度。
+
 ## 3. 已归档的三维 punch 结果
 
 原始批量结果目录为：
 
 ```text
-punch_updated_lagrangian_full/results_full_ul_multilevel_multiload_20260828/
+benchmark/punch_updated_lagrangian_full/results_full_ul_multilevel_multiload_20260828/
 ```
 
 其中包含 48 个算例目录、Newton 历史、节点/积分点场、VTK 和基础汇总图。原始 Newton 收敛不等同于状态验收通过：后续审计结果分别保存在 `results_full_ul_nirkpm_revalidated_20260831/` 和比较输出目录中。收敛图中的 Figure-28 数值是视觉参考值，适合比较压缩率趋势，不应解读为严格的参考解误差收敛阶。
@@ -112,7 +139,7 @@ punch_updated_lagrangian_full/results_full_ul_multilevel_multiload_20260828/
 当前用于展示的单图比较输出为：
 
 ```text
-punch_updated_lagrangian_full/results_reference_comparison_no_nirkpm_p240_20260831/
+benchmark/punch_updated_lagrangian_full/results_reference_comparison_no_nirkpm_p240_20260831/
 ```
 
 该图按用户指定的展示规则移除了 NIRKPM 在 240 MPa 的点；这不删除原始算例，也不改变保存的数值状态。
@@ -131,16 +158,16 @@ punch_updated_lagrangian_full/results_reference_comparison_no_nirkpm_p240_202608
 | 测试目录 | 数量 | 结果 |
 | --- | ---: | --- |
 | `tests/` | 74 | 全部通过 |
-| `sin-cos/` | 12 | 全部通过 |
-| `driven-cavity/` | 1 | 通过 |
-| `incompressible-block-3d/` | 21 | 全部通过 |
+| `benchmark/sin-cos/` | 12 | 全部通过 |
+| `benchmark/driven-cavity/` | 1 | 通过 |
+| `benchmark/incompressible-block-3d/` | 21 | 全部通过 |
 | 合计 | **108** | **全部通过** |
 
 测试命令：
 
 ```bash
 venv/bin/python -m unittest discover -s tests
-venv/bin/python -m unittest discover -s sin-cos -p 'test_*.py'
+venv/bin/python -m unittest discover -s benchmark/sin-cos/main -p 'test_*.py'
 venv/bin/python -m unittest discover -s driven-cavity -p 'test_*.py'
 venv/bin/python -m unittest discover -s incompressible-block-3d -p 'test_*.py'
 ```
@@ -156,6 +183,23 @@ MPLCONFIGDIR=/tmp/codex_twist_mpl \
 
 结果为 4 项全部通过；随后又执行了上表四组完整测试，共 108 项全部通过。该数字是 2026-08-20 的实际运行结果，不是根据测试文件数量推算。
 
+2026-09-08 在目录重构和 Taichi 切线优化完成后，将 `tests/test_*.py` 按文件放入
+独立 Python 进程执行，共 186 项全部通过；`benchmark/sin-cos/main` 专项测试
+5 项全部通过，并修复 penalty 边界默认参数在重构后未自动设置的问题。另将仍引用已删除
+`sin-cos/test_nsrkpmdev.py` 的 TL 适配测试切换到当前
+`benchmark/sin-cos/main/run_sin_cos.py` 入口。当前不建议直接使用单进程
+`unittest discover -s tests`：若干历史测试会修改 `sys.path`，且 benchmark 与
+`tests/` 存在同名模块，可能造成测试发现器误导入。可靠的全量命令为：
+
+```bash
+for f in tests/test_*.py; do
+  module="tests.${f#tests/}"
+  module="${module%.py}"
+  MPLCONFIGDIR=/tmp/nsni_rkpm_mpl PYTHONPATH=src \
+    venv/bin/python -B -m unittest "$module" -q || exit 1
+done
+```
+
 ## 5. 已完成的维护改进
 
 - [x] TL 与 UL 源码和算例目录分离，防止公式或结果相互污染。
@@ -164,12 +208,50 @@ MPLCONFIGDIR=/tmp/codex_twist_mpl \
 - [x] 终端逐迭代输出 Newton 残差，结果目录同时保存完整历史。
 - [x] 三维 punch 增加多进程调度、BLAS 单线程限制和断点续算。
 - [x] 后处理支持不重新求解的 PNG 重绘和 VTK 补导出。
-- [x] VTK 统一复用 `common/write_rkpm_vtk.py`，没有在 punch 目录复制写出器。
+- [x] VTK 统一复用 `src/data_io/vtk.py`，没有在 punch 目录复制写出器。
 - [x] twist 将逐步真实场保存为紧凑 NPZ，并可从结果数据独立重建 VTK/PVD 时间序列。
 - [x] 新增二维/三维 UL 材料、组装、切线、边界、并行分组、压力投影和 VTK 测试。
+- [x] Punch NSRKPM/NSRKPMDEV 的残量与解析稳定化切线已接入 Taichi CPU 后端，
+  并完成压缩块映射、空间梯度复用、显式材料分派和离线缓存优化。
 - [x] 二维小变形 `NSRKPMDEV_PPS` 已与原 `NSRKPMDEV` 分名，避免把压力投影
   结果误记为偏量 Taylor 稳定化结果。
 - [x] 顶层维护文档已同步当前目录命名和算例交接状态。
+- [x] 完成历史二维基础设施的第二阶段迁移：边界自由度编排迁至
+  `src/preprocessing/boundaries.py`，两跳/三跳 Jacobian 稀疏模式迁至
+  `src/solvers/legacy_2d.py`，历史文本结果导出迁至
+  `src/data_io/legacy_text.py`；`QSsolver2D` 仅保留兼容包装器。
+- [x] 后处理职责完成第一阶段拆分：公共场恢复和 L2/RMS/收敛率接口位于
+  `src/postprocessing/fields.py` 与 `src/postprocessing/metrics.py`；历史二维绘图实现
+  迁至 `benchmark/legacy_2d_plotting.py`，PD/RKPM 旧绘图入口也改为懒加载薄包装器。
+  `src/postprocessing/legacy_2d.py` 和 `approximation/PD/legacy.py` 均不再在导入时加载
+  Matplotlib；新增 canonical/兼容路径及隔离回归测试。
+- [x] 将历史 PD/RKPM 共用的键状态构建迁至
+  `src/preprocessing/legacy_2d_geometry.py` 的 `LegacyBondState2D` /
+  `build_legacy_bond_state`；径向三次 B-spline 核及导数迁至
+  `src/approximation/kernels.py`，`meshfree.kernels` 保持兼容转发。
+- [x] 为边界 DOF、Jacobian 稀疏模式、结果导出、键状态和共用影响核新增直接
+  单元回归测试；2026-09-02 全量 `tests/` 为 132 passed、1 skipped，
+  `benchmark/sin-cos/` 为 17 passed。
+- [x] 开始旧版调用逻辑弃用：`approximation.meshfree.legacy`、
+  `postprocessing.legacy_2d` 和 PD 历史绘图入口现在发出
+  `DeprecationWarning`；benchmark 已改用 `postprocessing.metrics` 的公共误差接口
+  和 `data_io.legacy_text.write_legacy_2d_results`，旧方法保留为薄包装器。
+- [x] `NSRKPMDEV` 的位移 L2/RMS/H1 统计和结果导出已收敛到公共后处理与
+  `data_io`，并保留 `eval_*`/`save_data_to_file` 兼容入口；新增统计一致性和
+  兼容导入警告回归测试。
+- [x] 2026-09-02 将 `benchmark/sin-cos` 的 RKPM 主入口和三组验证测试切换到
+  `ComputationalModel -> RKPM2D -> LinearElasticRKPMAssembler -> LinearAnalysis`；
+  `nsni_pd_run.py` 仅作为旧文件名的 typed 转发器，CPD 对比脚本独立使用
+  `approximation.PD`，不再从 `approximation.meshfree` 访问旧求解器。
+- [x] 2026-09-02 重组 `benchmark/sin-cos` 为 `main/`、`plot/`、`result/`、
+  `msh/` 和 `generate_mesh/` 五个目录；删除算例内重复的 RKPM 导入包装器和
+  硬编码 PD 绘图脚本，跨算例调用改为直接导入 `src` 中的实现。
+- [x] 2026-09-02 新增 `generate_mesh/generate_sin_cos_mesh.py`，使用 Gmsh
+  Python API 创建方形 transfinite 网格并写入 `msh/`；网格疏密由顶部
+  `EDGE_NODE_COUNT` 唯一控制，支持均布/非均布、四边形/三角形，文件名包含
+  网格类型、分布方式和边节点数（如 `sin_cos_quad_uniform_n11.msh`）。
+- [x] 2026-09-02 在项目虚拟环境安装并验证 `gmsh==4.15.2`，Gmsh Python API
+  初始化和 sin-cos 网格生成均已通过验证。
 
 ## 6. 仍需处理的技术债
 
@@ -185,14 +267,24 @@ MPLCONFIGDIR=/tmp/codex_twist_mpl \
 ### 中优先级
 
 - [ ] 将项目整理成正式 Python 包，逐步移除各算例中的 `sys.path` 注入。
-- [ ] 拆分 `common/nsni_pd_libs.py`，减少历史 PD 与现代 RKPM 的耦合。
+- [x] 历史 PD 已迁至 `src/approximation/PD/`；`legacy_2d.py` 保留 PD/RKPM 的
+  中性状态/旧 API 转发层；网格、邻域、边界、键状态、共用影响核、求解、制造解、
+  误差、绘图和结果导出已分别迁至 preprocessing、`approximation.kernels`、solvers、
+  verification、benchmark 和 data_io，旧 `meshfree` 导入路径保持兼容。
+- [ ] 继续缩减 `legacy_2d.py`：迁移 `initialize_nodal_data`、影响核结果适配和
+  `setup_problem` 生命周期编排；随后评估是否可用配置/状态对象替代
+  `QSsolver2D.__init__`。
+- [ ] 清理历史测试和外部脚本中的 `eval_*`、`save_data_to_file` 直接调用；完成
+  一个弃用周期后，再删除 `NSRKPMDEV` 和 `QSsolver2D` 中对应的兼容包装器。
+- [ ] 清理 `legacy_2d.py` 中无调用的 `compute_poly_area` 和
+  `calculate_volumes_by_voronoi_half_boundary`，删除前先确认外部历史脚本没有依赖。
 - [ ] 统一 TL/UL 和二维/三维算例的结果文件命名及 summary schema。
 - [ ] 为大网格增加性能、峰值内存和支持域缓存基准。
 - [ ] 评估稀疏切线装配复用、预条件迭代解法和进程内存占用，以支持 level 16 以上网格。
 
 ## 7. 后续维护规则
 
-1. 修改 UL 公式时，只改 `common/updated_lagrangian/` 及对应 UL 算例；不得用 TL 文件作临时替换。
+1. 修改 UL 公式时，只改 `src/formulations/updated_lagrangian/` 及对应 UL 算例；不得用 TL 文件作临时替换。
 2. 修改 TL 公式时，必须确认 Cook 和 punch 的 UL 回归测试不受影响。
 3. 材料、运动学或切线改动后，先运行 `tests/test_updated_lagrangian.py` 和 `tests/test_updated_lagrangian_3d.py`，再运行端到端算例。
 4. 压力符号统一为压缩为正的 `p=-tr(sigma)/3`；改变定义时必须同步 TXT、PNG、VTK 和文档。

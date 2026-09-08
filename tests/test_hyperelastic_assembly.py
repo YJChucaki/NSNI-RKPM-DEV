@@ -6,9 +6,12 @@ from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"common"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"src"))
 
 from hyperelastic import NeoHookean, TotalLagrangianRKPMAssembler  # noqa: E402
+from approximation.meshfree.geometry import RkpmApproximationData  # noqa: E402
+from core import ComputationalModel  # noqa: E402
+from integration import NodalIntegrationData  # noqa: E402
 
 
 def synthetic_plane_strain_assembler(
@@ -34,15 +37,20 @@ def synthetic_plane_strain_assembler(
     first[0] = [0.07, -0.04]
     second = np.zeros((4, 2, 2))
     second[0] = [[0.11, 0.025], [0.025, 0.08]]
-    return TotalLagrangianRKPMAssembler(
-        dimension=2,
+    model = ComputationalModel(
+        nodes=np.zeros((4, 2)),
+        integration_data=NodalIntegrationData(
+            indices=np.array([0]), volumes=volume,
+            first_moments=first, second_moments=second))
+    approximation = RkpmApproximationData.from_arrays(
+        evaluation_points=model.nodes,
         supports=supports,
         gradients=gradients,
         hessians=hessians,
-        integration_indices=np.array([0]),
-        integration_volume=volume,
-        integration_first_moment=first,
-        integration_second_moment=second,
+    )
+    return TotalLagrangianRKPMAssembler(
+        model=model,
+        approximation=approximation,
         material=NeoHookean.from_young_poisson(1000.0, 0.3),
         stabilization_scale=stabilization_scale,
         stabilization_mode=stabilization_mode)
@@ -101,32 +109,32 @@ class TestHyperelasticAssembly(unittest.TestCase):
         np.testing.assert_allclose(residual_1-residual_0, 0.0, atol=1.0e-12)
 
     def test_adapter_uses_existing_2d_rkpm_reference_geometry(self):
-        # Import lazily so this test also verifies that the new layer can sit
-        # on top of the current research solver without changing that solver.
-        sin_cos = Path(__file__).resolve().parents[1]/"sin-cos"
-        sys.path.insert(0, str(sin_cos))
-        from test_nsrkpmdev import make_problem
+        # Consume the typed sin-cos case directly.  The old stepwise geometry
+        # setup is intentionally no longer part of the benchmark contract.
+        case_root = (Path(__file__).resolve().parents[1]/"benchmark"
+                     /"sin-cos")
+        sys.path.insert(0, str(case_root/"main"))
+        from run_sin_cos import CaseConfig, run_case
 
-        problem = make_problem()
-        problem.create_grid()
-        problem.initialize_nodal_data()
-        problem.calculate_volumes_by_voronoi()
-        problem.set_bc()
-        problem.find_neighbors()
-        problem.initialize_bond_data()
-        problem.evaluate_influence_state()
-        problem.set_exact_sol_and_body_forces()
-        problem.compute_nodal_integration_cells()
-        problem.compute_rkpm_shape_functions()
-        assembler = TotalLagrangianRKPMAssembler.from_2d_solver(
-            problem,
+        problem = run_case(CaseConfig(
+            mesh_path=case_root/"msh"/"sin_cos_tri_uniform_11.msh",
+            method="NIRKPM",
+            boundary_enforcement="direct",
+        ))
+        assembler = TotalLagrangianRKPMAssembler(
+            problem.solution.model, problem.solution.approximation,
             NeoHookean.from_young_poisson(1000.0, 0.3),
             stabilization_scale=1.0)
-        zero = np.zeros((problem.num_nodes, 2))
-        state = assembler.assemble(zero, need_tangent=True)
+        zero = np.zeros((problem.solution.model.number_of_nodes, 2))
+        state = assembler.assemble(
+            zero, external_force=-assembler.model_external_force,
+            need_tangent=True)
         np.testing.assert_allclose(state.residual, 0.0, atol=1.0e-10)
         self.assertAlmostEqual(state.minimum_jacobian, 1.0, places=14)
-        self.assertEqual(state.tangent.shape, (2*problem.num_nodes, 2*problem.num_nodes))
+        self.assertEqual(
+            state.tangent.shape,
+            (2*problem.solution.model.number_of_nodes,
+             2*problem.solution.model.number_of_nodes))
 
 
 if __name__ == "__main__":
