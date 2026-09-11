@@ -28,12 +28,12 @@ ROOT = HERE.parent
 sys.path.insert(0, str(ROOT.parent/"src"))
 sys.path.insert(0, str(ROOT/"incompressible-block-3d"))
 
-from hyperelastic import (  # noqa: E402
+from assemble import total_lagrangian_from_legacy_3d  # noqa: E402
+from materials import PunchNeoHookean  # noqa: E402
+from solvers import (  # noqa: E402
     LoadSteppedNewtonSolver,
     NewtonOptions,
     PenaltyConstraints,
-    PunchNeoHookean,
-    total_lagrangian_from_legacy_3d,
 )
 from assemble.elasticity import assemble_vector_load  # noqa: E402
 from rkpm3d_common import RKPM3DBase  # noqa: E402

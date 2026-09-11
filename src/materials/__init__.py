@@ -6,6 +6,7 @@ from .updated_lagrangian import (
     SpatialMaterialResponse,
     UpdatedLagrangianNeoHookean,
     UpdatedLagrangianPunchNeoHookean,
+    VolumetricResponse,
 )
 
 __all__ = [
@@ -17,4 +18,5 @@ __all__ = [
     "SpatialMaterialResponse",
     "UpdatedLagrangianNeoHookean",
     "UpdatedLagrangianPunchNeoHookean",
+    "VolumetricResponse",
 ]

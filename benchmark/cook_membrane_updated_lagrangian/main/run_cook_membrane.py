@@ -22,7 +22,11 @@ PROJECT_ROOT = CASE_ROOT.parents[1]
 sys.path.insert(0, str(PROJECT_ROOT/"src"))
 
 from approximation.meshfree import RKPM2D, RKPMOptions  # noqa: E402
-from assemble import UpdatedLagrangianRKPMAssembler, assemble_vector_load  # noqa: E402
+from assemble import (  # noqa: E402
+    UpdatedLagrangianRKPMAssembler,
+    assemble_vector_load,
+    build_structured_fbar_domains,
+)
 from core import ComputationalModel, DirichletCondition  # noqa: E402
 from data_io.vtk import validate_vtk, write_point_data_vtk  # noqa: E402
 from integration import NodalIntegrationData  # noqa: E402
@@ -53,12 +57,15 @@ MESH_FILES = (
     CASE_ROOT/"msh"/"cook_quad4_uniform_13.msh",
     CASE_ROOT/"msh"/"cook_quad4_uniform_17.msh",
 )
-METHODS = ("NIRKPM", "NSRKPM", "NSRKPMDEV")
+METHODS = (
+    "NIRKPM", "NSRKPM", "NSRKPMDEV", "NSRKPMDEV_FBAR")
 METHOD_MODES = {
     "NIRKPM": ("none", 0.0),
     "NSRKPM": ("full", 1.0),
     "NSRKPMDEV": ("isochoric", 1.0),
+    "NSRKPMDEV_FBAR": ("isochoric", 1.0),
 }
+FBAR_METHODS = frozenset(("NSRKPMDEV_FBAR",))
 
 TRACTION = 6.25
 MU = 80.1938
@@ -70,20 +77,15 @@ BOUNDARY_ENFORCEMENT = "direct"
 PENALTY_FACTOR = 1.0e4
 
 LOAD_STEPS = 20
-INITIAL_LOAD_INCREMENT = None
-MAXIMUM_LOAD_INCREMENT = 0.1
-MINIMUM_LOAD_INCREMENT = 1.0e-8
-TARGET_NEWTON_ITERATIONS = 7
-MINIMUM_LOAD_GROWTH = 0.75
-MAXIMUM_LOAD_GROWTH = 1.5
-LOAD_FAILURE_REDUCTION = 0.5
 MAX_ITERATIONS = 50
 RESIDUAL_TOLERANCE = 1.0e-8
+LINEAR_RESIDUAL_TOLERANCE = 1.0e-9
 LINE_SEARCH_REDUCTION = 0.5
 MINIMUM_STEP_LENGTH = 1.0e-7
 ARMIJO_COEFFICIENT = 1.0e-4
 HIGHER_TANGENT_STEP = 1.0e-6
 ASSEMBLY_BACKEND = "python"
+FBAR_DILATATIONAL_RING = 1
 
 OUTPUT_ROOT = CASE_ROOT/"result"
 REFERENCE_TIP_DISPLACEMENT = 6.9253
@@ -141,20 +143,15 @@ class CaseConfig:
     boundary_enforcement: str = BOUNDARY_ENFORCEMENT
     penalty_factor: float = PENALTY_FACTOR
     load_steps: int = LOAD_STEPS
-    initial_load_increment: float | None = INITIAL_LOAD_INCREMENT
-    maximum_load_increment: float = MAXIMUM_LOAD_INCREMENT
-    minimum_load_increment: float = MINIMUM_LOAD_INCREMENT
-    target_newton_iterations: int = TARGET_NEWTON_ITERATIONS
-    minimum_load_growth: float = MINIMUM_LOAD_GROWTH
-    maximum_load_growth: float = MAXIMUM_LOAD_GROWTH
-    load_failure_reduction: float = LOAD_FAILURE_REDUCTION
     max_iterations: int = MAX_ITERATIONS
     residual_tolerance: float = RESIDUAL_TOLERANCE
+    linear_residual_tolerance: float = LINEAR_RESIDUAL_TOLERANCE
     line_search_reduction: float = LINE_SEARCH_REDUCTION
     minimum_step_length: float = MINIMUM_STEP_LENGTH
     armijo_coefficient: float = ARMIJO_COEFFICIENT
     higher_tangent_step: float = HIGHER_TANGENT_STEP
     assembly_backend: str = ASSEMBLY_BACKEND
+    fbar_dilatational_ring: int = FBAR_DILATATIONAL_RING
 
     def __post_init__(self) -> None:
         mesh_path = Path(self.mesh_path).expanduser().resolve()
@@ -175,6 +172,10 @@ class CaseConfig:
             raise ValueError("poisson_ratio must lie in (-1, 0.5)")
         if self.load_steps < 1 or self.max_iterations < 1:
             raise ValueError("iteration counts must be positive")
+        if self.linear_residual_tolerance <= 0.0:
+            raise ValueError("linear_residual_tolerance must be positive")
+        if self.fbar_dilatational_ring < 1:
+            raise ValueError("fbar_dilatational_ring must be at least one")
 
     @property
     def effective_bulk_modulus(self) -> float:
@@ -237,9 +238,16 @@ class CaseResult:
     stress: np.ndarray
     pressure: np.ndarray
     history: tuple[ULNewtonIteration, ...]
-    accepted_steps: int
-    rejected_steps: int
     elapsed_seconds: float = 0.0
+    raw_pressure: np.ndarray | None = None
+    raw_stress: np.ndarray | None = None
+    J_bar: np.ndarray | None = None
+    p_raw: np.ndarray | None = None
+    p_bar: np.ndarray | None = None
+    p_eff: np.ndarray | None = None
+    fbar_domain_size: np.ndarray | None = None
+    fbar_domain_volume: np.ndarray | None = None
+    fbar_determinant_error: float = 0.0
 
     @property
     def tip_vertical_displacement(self) -> float:
@@ -387,11 +395,18 @@ def build_setup(config: CaseConfig) -> CookSetup:
     material = UpdatedLagrangianNeoHookean(
         config.shear_modulus, config.effective_bulk_modulus)
     mode, method_scale = METHOD_MODES[config.method]
+    fbar_domains = None
+    if config.method in FBAR_METHODS:
+        fbar_domains = build_structured_fbar_domains(
+            disc.grid_indices,
+            disc.integration.volumes,
+            ring_depth=config.fbar_dilatational_ring)
     assembler = UpdatedLagrangianRKPMAssembler(
         model, approx_ip, material,
         stabilization_mode=mode,
         stabilization_scale=method_scale*config.stabilization_scale,
         higher_tangent_step=config.higher_tangent_step,
+        fbar_domains=fbar_domains,
         assembly_backend=config.assembly_backend,
     )
     constraints, penalty_parameter = build_constraints(
@@ -418,70 +433,64 @@ def terminal_log(message: str) -> None:
     os.write(2, (message+"\n").encode("utf-8"))
 
 
+def log_fbar_domain_summary(setup: CookSetup) -> None:
+    domains = setup.assembler.fbar_domains
+    if domains is None:
+        return
+    sizes = domains.domain_sizes
+    terminal_log(
+        f"[{setup.config.method}] F-bar domains: ring={domains.ring_depth}, "
+        f"count={domains.number_of_domains}, size="
+        f"{np.min(sizes)}/{np.mean(sizes):.2f}/{np.max(sizes)} "
+        "(min/mean/max)")
+
+
 def continue_load(
         setup: CookSetup, u_start: np.ndarray | None = None,
-        ) -> tuple[np.ndarray, tuple[ULNewtonIteration, ...], int, int]:
-    """Advance from zero to the configured traction with adaptive load steps."""
+        proportional_predictor: bool = False,
+        ) -> tuple[np.ndarray, tuple[ULNewtonIteration, ...]]:
+    """Advance to full traction using fixed load increments.
+
+    ``u_start`` may provide a first-load-point predictor.  When
+    ``proportional_predictor`` is enabled, each later fixed load point uses a
+    secant extrapolation from the two preceding equilibria.  This changes only
+    Newton's initial guess, not the prescribed load points.
+    """
     config = setup.config
     u = (np.zeros((setup.model.number_of_nodes, 2))
          if u_start is None else np.asarray(u_start, dtype=float).copy())
-    factor = 0.0
-    increment = (
-        min(1.0/config.load_steps,
-            0.05*config.shear_modulus/config.effective_bulk_modulus)
-        if config.initial_load_increment is None
-        else min(float(config.initial_load_increment), 1.0))
+    previous_converged = np.zeros_like(u)
     history: list[ULNewtonIteration] = []
-    accepted = rejected = 0
-    previous_u = None
-    previous_increment = None
-    failed_increment = None
     external = config.traction*setup.f_unit
-    while factor < 1.0-1.0e-14:
-        target = min(factor+increment, 1.0)
+    load_increment = 1.0/config.load_steps
+    solver = UpdatedLagrangianNewtonSolver(
+        setup.assembler,
+        external,
+        constraints=setup.constraints,
+        linear_solver=LinearSystemSolver(
+            residual_tolerance=config.linear_residual_tolerance,
+            equilibrate=True),
+        options=build_newton_options(config),
+    )
+    for load_step in range(1, config.load_steps+1):
+        previous_factor = (load_step-1)*load_increment
+        target_factor = load_step*load_increment
         trial = u
-        if previous_u is not None and previous_increment is not None:
-            trial = u+(target-factor)/previous_increment*(u-previous_u)
-        solver = UpdatedLagrangianNewtonSolver(
-            setup.assembler,
-            external,
-            constraints=setup.constraints,
-            linear_solver=LinearSystemSolver(equilibrate=True),
-            options=build_newton_options(config),
-        )
-        try:
-            solution = solver.solve(
-                trial, initial_load_factor=factor,
-                final_load_factor=target)
-        except RuntimeError:
-            failed_increment = increment
-            increment *= config.load_failure_reduction
-            rejected += 1
-            if increment < config.minimum_load_increment:
-                raise
-            terminal_log(
-                f"[{config.method}] rejected lambda={target:.8f}; "
-                f"retry increment={increment:.3e}")
-            continue
-        accepted += 1
-        previous_u = u
-        previous_increment = target-factor
+        if proportional_predictor and load_step > 1:
+            trial = u+(u-previous_converged)
+        current_converged = u
+        solution = solver.solve(
+            trial, initial_load_factor=previous_factor,
+            final_load_factor=target_factor)
+        previous_converged = current_converged
         u = solution.displacement_coefficients
-        history.extend(replace(item, load_step=accepted)
+        history.extend(replace(item, load_step=load_step)
                        for item in solution.iterations)
-        factor = target
-        iterations = max(1, solution.iterations[-1].iteration)
-        growth = float(np.clip(
-            np.sqrt(config.target_newton_iterations/iterations),
-            config.minimum_load_growth, config.maximum_load_growth))
-        proposed = growth*increment
-        if failed_increment is not None:
-            proposed = min(proposed, 0.8*failed_increment)
-        increment = min(config.maximum_load_increment, proposed)
+        iterations = solution.iterations[-1].iteration
         terminal_log(
-            f"[{config.method}] accepted step={accepted:03d} "
-            f"lambda={factor:.8f} iterations={iterations}")
-    return u, tuple(history), accepted, rejected
+            f"[{config.method}] step={load_step:03d}/{config.load_steps:03d} "
+            f"lambda={target_factor:.6f} iterations={iterations}")
+    return u, tuple(history)
 
 
 def recover_state(
@@ -506,14 +515,49 @@ def recover_state(
     return u_node, u_ip, jacobian, stress, pressure
 
 
-def run_case(config: CaseConfig, setup: CookSetup | None = None) -> CaseResult:
+def run_case(
+        config: CaseConfig, setup: CookSetup | None = None,
+        u_start: np.ndarray | None = None,
+        proportional_predictor: bool = False,
+        ) -> CaseResult:
     started = time.perf_counter()
     setup = build_setup(config) if setup is None else setup
-    u, history, accepted, rejected = continue_load(setup)
-    u_node, u_ip, jacobian, stress, pressure = recover_state(setup, u)
+    u, history = continue_load(
+        setup, u_start=u_start,
+        proportional_predictor=proportional_predictor)
+    u_node, u_ip, jacobian, raw_stress, raw_pressure = recover_state(setup, u)
+    stress = raw_stress.copy()
+    pressure = raw_pressure.copy()
+    J_bar = jacobian.copy()
+    p_raw = np.array([
+        setup.material.volumetric_response(J).pressure for J in jacobian])
+    p_bar = p_raw.copy()
+    p_eff = p_raw.copy()
+    domain_size = np.ones(jacobian.size, dtype=int)
+    domain_volume = setup.disc.integration.volumes.copy()
+    determinant_error = 0.0
+    if setup.assembler.fbar_domains is not None:
+        fbar = setup.assembler.evaluate_fbar_state(u)
+        J_bar = fbar.projected_jacobian
+        p_raw = fbar.raw_pressure
+        p_bar = fbar.projected_pressure
+        p_eff = fbar.effective_pressure
+        domain_size = fbar.domain_size
+        domain_volume = fbar.domain_volume
+        determinant_error = fbar.determinant_reconstruction_error
+        # p_eff is the source-cell pressure exactly equivalent to the
+        # overlapping-domain volume residual.
+        stress += (p_eff-p_raw)[:, None, None]*np.eye(3)
+        pressure = -np.trace(stress, axis1=1, axis2=2)/3.0
     return CaseResult(
-        config, setup, u, u_node, u_ip, jacobian, stress, pressure,
-        history, accepted, rejected, time.perf_counter()-started)
+        config=config, setup=setup, u=u, u_node=u_node, u_ip=u_ip,
+        J=jacobian, stress=stress, pressure=pressure, history=history,
+        elapsed_seconds=time.perf_counter()-started,
+        raw_pressure=raw_pressure, raw_stress=raw_stress,
+        J_bar=J_bar, p_raw=p_raw, p_bar=p_bar, p_eff=p_eff,
+        fbar_domain_size=domain_size,
+        fbar_domain_volume=domain_volume,
+        fbar_determinant_error=determinant_error)
 
 
 def write_history(path: Path, history: tuple[ULNewtonIteration, ...]) -> None:
@@ -528,14 +572,45 @@ def write_history(path: Path, history: tuple[ULNewtonIteration, ...]) -> None:
             {name: getattr(item, name) for name in fields} for item in history)
 
 
-def result_folder_name(result: CaseResult) -> str:
-    config, disc = result.config, result.setup.disc
+def pressure_oscillation_metric(
+        disc: CookDiscretization, pressure: np.ndarray) -> float:
+    """Return the normalized nearest-neighbour pressure-jump metric."""
+    values = np.asarray(pressure, dtype=float)
+    if values.shape != (disc.grid_indices.shape[0],):
+        raise ValueError("pressure field has an invalid shape")
+    lookup = {tuple(index): point
+              for point, index in enumerate(disc.grid_indices)}
+    squared_jumps = 0.0
+    for point, index in enumerate(disc.grid_indices):
+        for axis in range(index.size):
+            neighbour = index.copy()
+            neighbour[axis] += 1
+            other = lookup.get(tuple(neighbour))
+            if other is not None:
+                squared_jumps += (values[point]-values[other])**2
+    return float(np.sqrt(
+        squared_jumps/(np.dot(values, values)+np.finfo(float).eps)))
+
+
+def case_folder_name(config: CaseConfig, disc: CookDiscretization) -> str:
+    """Return the result-folder name for one config/discretization pair."""
     material_suffix = ("" if config.poisson_ratio is None
                        else f"-nu{config.poisson_ratio:g}")
+    horizon_suffix = (
+        "" if np.isclose(config.horizon_factor, HORIZON_FACTOR)
+        else f"-horizon{config.horizon_factor:g}")
+    fbar_suffix = (
+        f"-fbar-ring{config.fbar_dilatational_ring}"
+        if config.method in FBAR_METHODS else "")
     return (
         f"{config.method}-UL-Cook-{disc.nx}x{disc.ny}-"
         f"traction{config.traction:g}{material_suffix}-"
-        f"{config.boundary_enforcement}-basis-p{config.basis_order}")
+        f"{config.boundary_enforcement}-basis-p{config.basis_order}"
+        f"{horizon_suffix}{fbar_suffix}")
+
+
+def result_folder_name(result: CaseResult) -> str:
+    return case_folder_name(result.config, result.setup.disc)
 
 
 def save_case_result(result: CaseResult, output_root: Path = OUTPUT_ROOT) -> Path:
@@ -545,6 +620,22 @@ def save_case_result(result: CaseResult, output_root: Path = OUTPUT_ROOT) -> Pat
     stress_voigt = np.column_stack((
         result.stress[:, 0, 0], result.stress[:, 1, 1],
         result.stress[:, 2, 2], result.stress[:, 0, 1]))
+    raw_stress = result.stress if result.raw_stress is None else result.raw_stress
+    raw_stress_voigt = np.column_stack((
+        raw_stress[:, 0, 0], raw_stress[:, 1, 1],
+        raw_stress[:, 2, 2], raw_stress[:, 0, 1]))
+    J_bar = result.J if result.J_bar is None else result.J_bar
+    p_raw = (np.array([
+        result.setup.material.volumetric_response(J).pressure for J in result.J])
+        if result.p_raw is None else result.p_raw)
+    p_bar = p_raw if result.p_bar is None else result.p_bar
+    p_eff = p_raw if result.p_eff is None else result.p_eff
+    domain_size = (np.ones(result.J.size, dtype=int)
+                   if result.fbar_domain_size is None
+                   else result.fbar_domain_size)
+    domain_volume = (result.setup.disc.integration.volumes
+                     if result.fbar_domain_volume is None
+                     else result.fbar_domain_volume)
     np.savez_compressed(
         folder/"fields.npz",
         nodes=result.setup.model.nodes,
@@ -553,8 +644,18 @@ def save_case_result(result: CaseResult, output_root: Path = OUTPUT_ROOT) -> Pat
         displacement=result.u_node,
         integration_displacement=result.u_ip,
         integration_jacobian=result.J,
+        J_raw=result.J,
+        J_bar=J_bar,
+        p_raw=p_raw,
+        p_bar=p_bar,
+        p_eff=p_eff,
+        fbar_domain_size=domain_size,
+        fbar_domain_volume=domain_volume,
         integration_pressure=result.pressure,
+        integration_pressure_raw=(result.pressure if result.raw_pressure is None
+                                  else result.raw_pressure),
         integration_cauchy_stress=stress_voigt,
+        integration_cauchy_stress_raw=raw_stress_voigt,
     )
     write_history(folder/"newton_history.csv", result.history)
     vtk = folder/"displacement_pressure_fields.vtk"
@@ -580,6 +681,16 @@ def save_case_result(result: CaseResult, output_root: Path = OUTPUT_ROOT) -> Pat
         "stabilization_mode": METHOD_MODES[config.method][0],
         "stabilization_scale": (
             METHOD_MODES[config.method][1]*config.stabilization_scale),
+        "fbar_enabled": setup.assembler.fbar_domains is not None,
+        "fbar_formulation": (
+            "overlapping_nodal_dilatational_domain"
+            if setup.assembler.fbar_domains is not None else None),
+        "fbar_dilatational_ring": (
+            setup.assembler.fbar_domains.ring_depth
+            if setup.assembler.fbar_domains is not None else None),
+        "fbar_domain_count": (
+            setup.assembler.fbar_domains.number_of_domains
+            if setup.assembler.fbar_domains is not None else 0),
         "mesh": str(config.mesh_path),
         "grid_nx_ny": [disc.nx, disc.ny],
         "nodes": setup.model.number_of_nodes,
@@ -598,8 +709,25 @@ def save_case_result(result: CaseResult, output_root: Path = OUTPUT_ROOT) -> Pat
         "tip_relative_error_percent": tip_error,
         "minimum_integration_jacobian": float(np.min(result.J)),
         "maximum_integration_jacobian": float(np.max(result.J)),
-        "accepted_load_steps": result.accepted_steps,
-        "rejected_load_steps": result.rejected_steps,
+        "minimum_fbar_jacobian": float(np.min(J_bar)),
+        "maximum_fbar_jacobian": float(np.max(J_bar)),
+        "minimum_p_raw_tension_positive_mpa": float(np.min(p_raw)),
+        "maximum_p_raw_tension_positive_mpa": float(np.max(p_raw)),
+        "minimum_p_bar_tension_positive_mpa": float(np.min(p_bar)),
+        "maximum_p_bar_tension_positive_mpa": float(np.max(p_bar)),
+        "minimum_p_eff_tension_positive_mpa": float(np.min(p_eff)),
+        "maximum_p_eff_tension_positive_mpa": float(np.max(p_eff)),
+        "pressure_oscillation_raw": pressure_oscillation_metric(disc, p_raw),
+        "pressure_oscillation_target": pressure_oscillation_metric(disc, p_bar),
+        "pressure_oscillation_active": pressure_oscillation_metric(disc, p_eff),
+        "minimum_projected_pressure_mpa": float(np.min(result.pressure)),
+        "maximum_projected_pressure_mpa": float(np.max(result.pressure)),
+        "minimum_raw_pressure_mpa": float(np.min(
+            result.pressure if result.raw_pressure is None else result.raw_pressure)),
+        "maximum_raw_pressure_mpa": float(np.max(
+            result.pressure if result.raw_pressure is None else result.raw_pressure)),
+        "load_steps": config.load_steps,
+        "load_increment": 1.0/config.load_steps,
         "integration_partition_error": setup.approx_ip.diagnostics.partition,
         "integration_linear_reproduction_error": setup.approx_ip.diagnostics.linear,
         "integration_gradient_reproduction_error": setup.approx_ip.diagnostics.gradient,
@@ -609,6 +737,12 @@ def save_case_result(result: CaseResult, output_root: Path = OUTPUT_ROOT) -> Pat
         "centered_cell_first_moment_max": float(np.max(np.abs(
             disc.integration.first_moments))),
         "elapsed_seconds": result.elapsed_seconds,
+        "minimum_fbar_domain_size": int(np.min(domain_size)),
+        "maximum_fbar_domain_size": int(np.max(domain_size)),
+        "minimum_fbar_domain_volume_mm2": float(np.min(domain_volume)),
+        "maximum_fbar_domain_volume_mm2": float(np.max(domain_volume)),
+        "maximum_fbar_determinant_reconstruction_error": float(
+            result.fbar_determinant_error),
     }
     (folder/"summary.json").write_text(
         json.dumps(summary, indent=2)+"\n", encoding="utf-8")
@@ -626,6 +760,7 @@ def main() -> None:
             config = CaseConfig(mesh_path=mesh_path, method=method)
             terminal_log(f"[{method}] building src model from {mesh_path.name}")
             setup = build_setup(config)
+            log_fbar_domain_summary(setup)
             result = run_case(config, setup)
             folder = save_case_result(result)
             terminal_log(

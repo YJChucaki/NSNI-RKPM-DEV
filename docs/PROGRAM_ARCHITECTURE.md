@@ -1,6 +1,6 @@
 # NSNI-RKPM-DEV 程序架构与维护边界
 
-> 更新日期：2026-09-01。本文说明当前代码组织、TL/UL 隔离关系、计算数据流、并行方式、输出链路和维护约束。
+> 更新日期：2026-09-11。本文说明当前代码组织、TL/UL 隔离关系、计算数据流、并行方式、输出链路和维护约束。本轮变更摘要见 [`ARCHITECTURE_CHANGES_20260911.md`](ARCHITECTURE_CHANGES_20260911.md)。
 
 ## 1. 总体架构
 
@@ -151,6 +151,8 @@ UL 三维 punch 复用 `RKPM3DBase` 提供的参考节点、积分点、支持�
 | `kinematics.py` | 平面应变嵌入、`F`、`F_,a`、`J`、空间梯度和偏量投影 |
 | `material.py` | 材料能量、PK2/Cauchy 应力、空间材料响应、切线及其方向导数 |
 | `src/assemble/updated_lagrangian.py` | 标准空间残量、稳定化残量和一致全局切线组装 |
+| `src/assemble/fbar.py` | 重叠 dilatational domain、参考体积投影和 F-bar 状态 |
+| `src/assemble/taichi_updated_lagrangian.py` | Punch/可加性 Neo-Hookean 的统一三维 Taichi 后端 |
 | `src/solvers/updated_lagrangian.py` | Newton 选项、直接/罚约束、线性增量、线搜索和迭代历史 |
 | `__init__.py` | 对应用层暴露稳定公共接口 |
 
@@ -161,7 +163,7 @@ UL 三维 punch 复用 `RKPM3DBase` 提供的参考节点、积分点、支持�
           │
           ▼
 UpdatedLagrangianRKPMAssembler
-          │       ├── UpdatedLagrangianNeoHookean
+          │       ├── UpdatedLagrangianNeoHookean ── 可选 FBarDomainSet
           │       └── UpdatedLagrangianPunchNeoHookean
           ▼
 UpdatedLagrangianNewtonSolver
@@ -184,9 +186,20 @@ UpdatedLagrangianNewtonSolver
 
 积分胞形心作为展开点，因此归一化一阶矩为零；中心二阶矩进入高阶修正。NSRKPMDEV 不将近不可压缩的体积刚度带入稳定化通道。
 
+### 5.3 非局部 F-bar 体积通道
+
+Cook membrane 的 `NSRKPMDEV_FBAR` 在每个积分点建立一个允许重叠的参考
+dilatational domain，以参考体积权重计算 `Jbar_I=P_IC J_C`。标准等容响应和
+DEV Taylor 修正保持局部；体积能改为 `sum_I V_I U(Jbar_I)`，其残量与切线完整
+包含投影的一阶、二阶位移导数。F-bar 域不是 RKPM 支持域，也不引入压力自由度。
+
+该路径要求材料实现 `volumetric_response(J)`，目前只支持可加性
+`UpdatedLagrangianNeoHookean`，并固定使用 Python 参考后端。Punch 材料的
+iso/vol 字段不是能量可加拆分，因此明确拒绝 F-bar。
+
 ## 6. UL Cook membrane 应用层
 
-`benchmark/cook_membrane_updated_lagrangian/run_cook_membrane_ul.py` 负责：
+`benchmark/cook_membrane_updated_lagrangian/main/run_cook_membrane.py` 负责：
 
 1. 建立梯形 Cook 几何和中心积分胞；
 2. 根据分辨率构造 RKPM 数据；
@@ -194,17 +207,19 @@ UpdatedLagrangianNewtonSolver
 4. 根据 `--poisson-ratio` 或 `--bulk-modulus` 创建材料；
 5. 构造右侧参考 dead traction；
 6. 施加直接或罚边界；
-7. 自适应推进载荷并在终端打印每次 Newton 残差；
+7. 以固定载荷增量推进，并在每个步内使用 Newton/Armijo 线搜索；
 8. 恢复位移、`J`、Cauchy 应力和压力；
 9. 写出单算例结果及多网格收敛数据。
 
-UL Cook 输出默认进入 `benchmark/cook_membrane_updated_lagrangian/results_updated_lagrangian/`，不会写入 TL Cook 的 `results/`。
+UL Cook 输出默认进入 `benchmark/cook_membrane_updated_lagrangian/result/`，不会写入 TL Cook 的结果目录。方法包括 `NIRKPM`、`NSRKPM`、`NSRKPMDEV` 和 `NSRKPMDEV_FBAR`。
 
 ## 7. UL 三维 punch 应用层
 
 ### 7.1 几何和离散
 
-`PunchFullUpdatedGeometry` 派生自 `RKPM3DBase`，重写全结构网格、中心积分胞和问题边界。level `L` 对应全模型网格：
+活动入口 `benchmark/punch_updated_lagrangian_full/main/run_punch.py` 从 Gmsh
+读取完整 Cartesian 网格，经公共 typed model 构造参考节点、中心积分胞和问题
+边界。旧 `run_punch_full_ul.py` 只是兼容启动器。level `L` 对应全模型网格：
 
 ```text
 (L+1) × (L+1) × (L/2+1)
@@ -212,31 +227,36 @@ UL Cook 输出默认进入 `benchmark/cook_membrane_updated_lagrangian/results_u
 
 例如 level 12 为 `13×13×7=1183` 个节点。模型域为 `[-1,1]×[-1,1]×[-0.5,0.5] mm`，不施加 `x=0` 对称约束。
 
-### 7.2 进程级并行
+### 7.2 算例编排
 
-`run_punch_full_ul.py` 使用 `ProcessPoolExecutor`：
+活动 runner 按配置中的方法、网格和压力序列顺序执行：
 
 ```text
-调度器
+runner
 ├── NIRKPM / level L / 压力序列
 ├── NSRKPM / level L / 压力序列
 └── NSRKPMDEV / level L / 压力序列
 ```
 
-- 方法/网格组之间并行；
 - 同组的压力值顺序计算，前一级解作为后一级初值；
-- 每个进程将 OpenBLAS、OMP、MKL、NumExpr 线程数限制为 1，避免进程与 BLAS 双重超额并行；
-- `--workers` 上限还受任务数和 `os.cpu_count()` 限制；
-- `spawn` 上下文避免继承不安全的数值库线程状态；
-- `--resume-existing` 从完整的 summary 和位移系数恢复。
+- `CaseConfig` 集中保存材料、边界、Newton、continuation 与装配后端参数；
+- 单段 Newton 线性系统默认注入 `PardisoLinearSystemSolver`；
+- 结果统一写入 `result/` 下的 `fields.npz`、`summary.json`、Newton CSV 和 VTU。
 
 ### 7.3 组装缓存与编译内核
 
-每个 `(method, level)` 的 `PunchMethodLevelContext` 在压力序列开始前一次性构造，持有几何、材料、`UpdatedLagrangianRKPMAssembler`、边界数据和单位压力载荷。Newton 与续算只替换位移系数和荷载倍率，不重复计算支持域、局部自由度或边界映射。
+每个方法/网格压力路径开始前构造 `PunchSetup`，持有几何、材料、
+`UpdatedLagrangianRKPMAssembler`、边界数据和单位压力载荷。Newton 与续算只替换
+位移系数和荷载倍率，不重复计算支持域、局部自由度或边界映射。
 
 `UpdatedLagrangianRKPMAssembler` 初始化时预计算每个积分点的局部自由度，并建立全局 3×3 BSR 块拓扑及其块索引。组装时残量使用连续 NumPy 数组；需要切线时仅将预分配的 BSR `data` 清零并写入新数值，而不是在迭代中构造 Python 三元组列表或重新排序稀疏结构。
 
-对三维 Punch Neo-Hookean，`src/assemble/numba_punch.py` 提供可选 Numba 后端：支持域、梯度和 Hessian 被打包为连续数组，积分点按 chunk 并行，内核使用线程私有局部缓冲区，再由 Python 层进行确定性归并。进程级并行和内核线程数分别由 `--workers` 与 `--assembly-threads` 控制；前者适合不同 `(method, level)` 组，后者加速单个大组装，不能同时无限增大。
+对三维 Punch Neo-Hookean，`src/assemble/numba_punch.py` 提供可选 Numba 后端：
+支持域、梯度和 Hessian 被打包为连续数组，积分点按 chunk 并行，内核使用线程
+私有局部缓冲区，再由 Python 层进行确定性归并。统一的
+`taichi_updated_lagrangian.py` 同时支持 Punch 和 twist 所用的可加性
+Neo-Hookean，并在设备端组装标准项及 full/isochoric 解析稳定化切线。后端由
+`assembly_backend` 显式选择。
 
 ### 7.4 后处理数据流
 
@@ -261,7 +281,7 @@ PNG 使用 `nodes + displacement` 作为绘图表面；VTK 使用参考节点作
 
 ## 8. UL 方柱扭转与时间序列
 
-`run_twist_ul.py` 使用罚矩阵约束底面和旋转顶面的 RKPM 重构位移。顶面目标值随
+`main/run_twist.py` 使用罚矩阵约束底面和旋转顶面的 RKPM 重构位移。顶面目标值随
 `theta=lambda*2*pi` 更新；自适应求解器只把已满足 Newton 容限的状态加入
 `load_states`。完成求解后，每个状态经过如下数据流：
 
@@ -292,6 +312,7 @@ PVD 使用扭转角（度）作为时间值。导出器不导入求解器，也�
 
 - `write_point_data_vtk()`：二维 structured/unstructured 点数据；
 - `write_point_data_vtk_3d()`：三维 Cartesian `STRUCTURED_GRID`；
+- `write_point_data_vtu_3d()`：三维 `UNSTRUCTURED_GRID`，可写真实单元拓扑；
 - `validate_vtk()`：验证网格和必要字段标记。
 
 二维导出器直接读取算例目录中的 `nodes.txt`、`disp.txt` 和 `pressure.txt`。
@@ -300,7 +321,10 @@ PVD 使用扭转角（度）作为时间值。导出器不导入求解器，也�
 `hydrostatic_pressure`。目录解析已兼容带 `uniform/nonuniform` 段的 cantilever
 命名以及 `NSRKPMDEV_PPS`。
 
-三维 punch 和 twist 时间序列都不复制底层 VTK 写出代码，而是把参考节点、节点位移、节点压力和节点六分量 Cauchy 应力传入公共三维接口。公共接口按 VTK 的 x-fastest 顺序重排坐标和所有点字段，避免数组字段与网格错位。twist 的独立导出模块只负责归档校验、连续命名、manifest 和 PVD 集合。
+三维 punch 和 twist 都不复制底层 VTK 写出代码，而是把参考节点、节点位移、
+节点压力、节点六分量 Cauchy 应力及可选 `CellBlock` 传入公共接口。VTU 接口在
+提供 connectivity 时写出真实 tetra/hexa 等拓扑；未提供时保留 `VTK_VERTEX`
+点云兼容模式。twist 的独立导出模块只负责归档校验、连续命名、manifest 和 PVD。
 
 ## 10. 结果目录和可追溯性
 
@@ -329,17 +353,21 @@ twist 还应保存 `load_step_fields.npz`。存在该归档时，`vtk_load_steps
 - `test_cook_membrane_updated_lagrangian.py`：Cook 几何、载荷和边界；
 - `test_punch_full_ul.py`：全模型体积、RKPM 再现、载荷合力、边界、并行分组、压力/张量投影和 common VTK 写出。
 - `test_twist_updated_lagrangian.py`：方柱几何、360° 顶面位移、非齐次直接边界求解器路径，以及逐步场 NPZ/VTK/PVD 的往返校验。正式 twist 算例本身使用罚约束。
+- `test_fbar.py`：重叠域构造、体积能梯度、完整一致切线、刚体旋转和压力等效散射。
+- `test_preprocessing.py`：二维/三维节点控制体、体积与几何矩、特征边长。
 - `benchmark/sin-cos/main/test_nsrkpmdev.py`：二维 RKPM 再现、PPS 对称半正定性、仿射
   patch 一致性、独立缩放开关和线性求解。
 
-旧二维和三维小变形测试分别保留在各算例目录。2026-08-20 实测总基线为 108 项测试，全部通过。
+旧二维和三维小变形测试分别保留在各算例目录。2026-09-11 将
+`tests/test_*.py` 按文件放入独立进程执行，共 24 个模块、210 项测试全部通过。
 
 ## 12. 维护时的影响范围
 
 | 修改位置 | 必须复核的范围 |
 | --- | --- |
-| `src/materials/updated_lagrangian.py` | 二维/三维材料测试、Cook、punch |
-| `src/assemble/updated_lagrangian.py` | 方向切线、Newton 收敛、最小 `J` |
+| `src/materials/updated_lagrangian.py` | 二维/三维材料测试、Cook、punch、F-bar 体积响应 |
+| `src/assemble/updated_lagrangian.py` / `fbar.py` | 局部/非局部方向切线、Newton 收敛、最小 `J` |
+| `src/preprocessing/nodal_integration.py` | tri/quad/tet/hex 控制体、Cook、twist |
 | `src/solvers/updated_lagrangian.py` | 所有 UL 算例的残差历史和载荷续算 |
 | `src/approximation/meshfree/nsrkpmdev.py` / `variants.py` | 二维小变形三种基线、PPS patch test、cantilever 收敛 |
 | `rkpm3d_common.py` | 三维小变形测试和 punch 全模型几何基类 |
@@ -365,5 +393,7 @@ twist 还应保存 `load_step_fields.npz`。存在该归档时，`vtk_load_steps
 - 多进程能并行方法或网格组，但单个大算例仍主要是单进程稀疏组装与直接求解。
 - 结果目录较大，Git 跟踪策略尚未统一；删除前必须区分临时缓存和验证基准。
 - 旧 `benchmark/twist_updated_lagrangian/results_360deg/` 未持久化逐步场，精确动画需要重新完成正式求解。
-- 压力投影稳定化目前仅实现于二维小变形 `NSRKPMDEV_PPS`；TL、UL 和三维
-  方法仍使用各自原有稳定化定义。
+- `NSRKPMDEV_PPS` 仍仅属于二维小变形；UL Cook 的
+  `NSRKPMDEV_FBAR` 是独立的有限变形体积投影方法，不得共享参数或结果标签。
+- F-bar 非局部体积切线当前仅有 Python 参考后端；Numba/Taichi 只覆盖局部 UL
+  装配路径。

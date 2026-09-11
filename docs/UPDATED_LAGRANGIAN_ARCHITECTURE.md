@@ -18,6 +18,21 @@
 积分点放在积分胞形心，`M^{ab}` 是关于该形心的归一化二阶矩，所以推导中的
 一阶矩为零条件在离散几何上成立。
 
+## F-bar 体积投影
+
+对具有可加性等容/体积能拆分的材料，可给组装器传入固定参考构形中的
+`FBarDomainSet`。每个目标胞 `I` 使用允许重叠的源胞域 `D_I`：
+
+```text
+Jbar_I = sum_(C in D_I) P_IC J_C,
+P_IC = V_C / sum_(D_I) V_C.
+```
+
+组装器以 `V_I U(Jbar_I)` 替换该目标胞的局部体积能，并完整线性化投影后的
+一阶导数 `bar_g_I` 和二阶导数 `bar_H_I`。DEV Taylor 修正保持原式，F-bar 域也
+不改变 RKPM 支持域。当前非局部体积耦合只使用 Python 参考后端，且不能与
+`stabilization_mode="full"` 组合。
+
 ## 一致线性化
 
 `UpdatedLagrangianRKPMAssembler` 显式实现：
@@ -28,9 +43,23 @@
 - 等容 Cauchy 应力梯度的变化；
 - `d C_iso / d E` 对应的材料三阶导数。
 
-三阶导数仅在启用稳定化时，通过材料切线的受控中心差分计算；全局残量和切线
-仍按解析方向线性化组装。`tests/test_updated_lagrangian.py` 直接用残量中心差分验证
-整个切线。
+Punch 与可加性 Neo-Hookean 的稳定化切线方向导数均有解析实现；Python 参考路径
+仍可为其他材料使用受控中心差分。全局残量和切线按解析方向线性化组装，
+`tests/test_updated_lagrangian.py`、`tests/test_updated_lagrangian_3d.py` 和
+`tests/test_fbar.py` 分别验证局部与非局部切线。
+
+## 装配后端
+
+`UpdatedLagrangianRKPMAssembler` 统一分派：
+
+- `python`：功能完整的参考实现，也是 F-bar 当前唯一后端；
+- `numba`：Punch Neo-Hookean 三维编译路径；
+- `taichi_cpu` / `taichi_cuda`：位于
+  `assemble/taichi_updated_lagrangian.py` 的三维统一后端，同时支持 Punch 与
+  可加性 Neo-Hookean、标准项和解析 Taylor 切线。
+
+后端构造时预建 3×3 BSR 图和局部块散射位置；后续 Newton 迭代只更新残量与
+块数值。Taichi 复用空间梯度并启用离线编译缓存。
 
 ## Newton 求解流程
 

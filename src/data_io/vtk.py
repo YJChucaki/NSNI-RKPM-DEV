@@ -37,7 +37,9 @@ import numpy as np
 from scipy.spatial import Delaunay, Voronoi, cKDTree
 
 
-METHODS = ("NIRKPM", "NSRKPM", "NSRKPMDEV", "NSRKPMDEV_PPS")
+METHODS = (
+    "NIRKPM", "NSRKPM", "NSRKPMDEV",
+    "NSRKPMDEV_PPS", "NSRKPMDEV_FBAR")
 MESHES = ("uniform", "nonuniform")
 CASES = ("sin-cos", "cantilever", "driven-cavity", "incompressible-block3d")
 
@@ -67,12 +69,14 @@ def _vtu_data_array(parent, name, values, components=None):
 
 def write_point_data_vtu_3d(
         output: Path, nodes: np.ndarray, displacement: np.ndarray,
-        pressure: np.ndarray, stress: np.ndarray, title: str):
+        pressure: np.ndarray, stress: np.ndarray, title: str,
+        cells=None):
     """Write 3-D point fields as a ParaView-compatible XML ``.vtu`` file.
 
-    The point cloud is represented by one VTK_VERTEX cell per point, so all
-    nodal fields remain visible in ParaView's ``Point`` and ``Point Gaussian``
-    representations without requiring a surface-only topology.
+    If ``cells`` is supplied, it must be an iterable of cell blocks exposing
+    ``cell_type`` and ``connectivity``.  Those cells are written as the
+    corresponding VTK volume/surface cells.  Without it, the historical
+    point-cloud representation (one ``VTK_VERTEX`` per point) is retained.
     """
     nodes = np.asarray(nodes, dtype=float)
     displacement = np.asarray(displacement, dtype=float)
@@ -83,11 +87,31 @@ def write_point_data_vtu_3d(
     n = nodes.shape[0]
     if displacement.shape != (n, 3) or pressure.shape != (n,) or stress.shape != (n, 6):
         raise ValueError("point fields have inconsistent shapes")
+    connectivity_blocks = []
+    if cells is not None:
+        vtk_types = {
+            "vertex": 1, "line": 3, "triangle": 5, "quad": 9,
+            "tetra": 10, "hexahedron": 12, "wedge": 13, "pyramid": 14,
+        }
+        for block in cells:
+            cell_type = getattr(block, "cell_type", None)
+            connectivity = np.asarray(getattr(block, "connectivity", ()), dtype=np.int32)
+            if cell_type not in vtk_types:
+                raise ValueError(f"unsupported VTK cell type: {cell_type!r}")
+            if connectivity.ndim != 2 or (
+                    connectivity.size and connectivity.min() < 0) or (
+                    connectivity.size and connectivity.max() >= n):
+                raise ValueError("invalid cell connectivity")
+            connectivity_blocks.append((connectivity, vtk_types[cell_type]))
+    if connectivity_blocks:
+        cell_count = sum(block.shape[0] for block, _ in connectivity_blocks)
+    else:
+        cell_count = n
     root = ET.Element("VTKFile", {
         "type": "UnstructuredGrid", "version": "0.1",
         "byte_order": "LittleEndian"})
     grid = ET.SubElement(root, "UnstructuredGrid")
-    piece = ET.SubElement(grid, "Piece", {"NumberOfPoints": str(n), "NumberOfCells": str(n)})
+    piece = ET.SubElement(grid, "Piece", {"NumberOfPoints": str(n), "NumberOfCells": str(cell_count)})
     point_data = ET.SubElement(piece, "PointData")
     _vtu_data_array(point_data, "displacement", displacement, 3)
     _vtu_data_array(point_data, "displacement_magnitude", np.linalg.norm(displacement, axis=1))
@@ -100,9 +124,22 @@ def write_point_data_vtu_3d(
     points = ET.SubElement(piece, "Points")
     _vtu_data_array(points, "Points", nodes, 3)
     cells = ET.SubElement(piece, "Cells")
-    _vtu_data_array(cells, "connectivity", np.arange(n, dtype=np.int32))
-    _vtu_data_array(cells, "offsets", np.arange(1, n + 1, dtype=np.int32))
-    _vtu_data_array(cells, "types", np.ones(n, dtype=np.int32))
+    if connectivity_blocks:
+        connectivity = np.concatenate([block.reshape(-1) for block, _ in connectivity_blocks])
+        sizes = np.concatenate([
+            np.full(block.shape[0], block.shape[1], dtype=np.int32)
+            for block, _ in connectivity_blocks])
+        offsets = np.cumsum(sizes, dtype=np.int32)
+        types = np.concatenate([
+            np.full(block.shape[0], vtk_type, dtype=np.int32)
+            for block, vtk_type in connectivity_blocks])
+    else:
+        connectivity = np.arange(n, dtype=np.int32)
+        offsets = np.arange(1, n + 1, dtype=np.int32)
+        types = np.ones(n, dtype=np.int32)
+    _vtu_data_array(cells, "connectivity", connectivity)
+    _vtu_data_array(cells, "offsets", offsets)
+    _vtu_data_array(cells, "types", types)
     output.parent.mkdir(parents=True, exist_ok=True)
     ET.indent(root, space="  ")
     # Use an explicit UTF-8 declaration; some ParaView builds reject the
@@ -134,7 +171,7 @@ def parse_bool(value: str) -> bool:
 
 
 def case_pattern(case_name: str):
-    method = r"(NIRKPM|NSRKPM|NSRKPMDEV_PPS|NSRKPMDEV)"
+    method = r"(NIRKPM|NSRKPM|NSRKPMDEV_PPS|NSRKPMDEV_FBAR|NSRKPMDEV)"
     common = r"mesh_(\d+)-(linear|quadratic)_ghost_(True|False)(?:_nu(.+))?"
     if case_name == "sin-cos":
         return re.compile(r"^"+method+r"-(uniform|nonuniform)-"+common+r"$")

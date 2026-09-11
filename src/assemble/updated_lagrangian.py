@@ -41,6 +41,11 @@ increment direction ``delta d`` the code computes ``delta F``,
 ``d(D)/d(E) : delta E`` (central-difference), then contracts them with the
 cell V_I; the tangent is assembled column by column, which keeps every
 term analytic except the optional third-order one.
+
+For F-bar, each integration point owns an overlapping, fixed-reference
+dilatational domain and uses ``barJ_I=P_IC J_C`` in its volume energy
+``V_I U(barJ_I)``.  The residual and tangent include the complete first and
+second displacement derivatives through ``P`` without altering DEV Taylor.
 """
 
 from __future__ import annotations
@@ -58,13 +63,18 @@ from formulations.updated_lagrangian.kinematics import (
     spatial_shape_kinematics,
 )
 from . import numba_punch
-from . import taichi_punch
+from . import taichi_updated_lagrangian
 from core.tensor import strain_to_voigt, stress_from_voigt
 from materials.updated_lagrangian import (
     UpdatedLagrangianNeoHookean,
     UpdatedLagrangianPunchNeoHookean,
 )
 from .elasticity import assemble_model_body_force
+from .fbar import (
+    FBarDomainSet,
+    FBarProjectionState,
+    reconstruct_fbar_deformation_gradients,
+)
 
 
 ASSEMBLY_BACKENDS = ("python", "numba", "taichi_cpu")
@@ -110,6 +120,7 @@ class UpdatedLagrangianRKPMAssembler:
             stabilization_scale: float = 1.0,
             stabilization_mode: str = "isochoric",
             higher_tangent_step: float = 1.0e-6,
+            fbar_domains: FBarDomainSet | None = None,
             assembly_backend: str = "auto",
             assembly_threads: int = 1,
             assembly_chunk_size: int = 64):
@@ -136,6 +147,11 @@ class UpdatedLagrangianRKPMAssembler:
             raise ValueError("assembly_threads must be positive")
         if assembly_chunk_size < 1:
             raise ValueError("assembly_chunk_size must be positive")
+        if fbar_domains is not None and not isinstance(fbar_domains, FBarDomainSet):
+            raise TypeError("fbar_domains must be an FBarDomainSet")
+        if fbar_domains is not None and stabilization_mode == "full":
+            raise ValueError(
+                "F-bar requires none or isochoric DEV Taylor stabilization")
         self.model = model
         self.approximation = approximation
         self.supports = [
@@ -148,6 +164,7 @@ class UpdatedLagrangianRKPMAssembler:
         self.integration_volume = integration.volumes.copy()
         self.centered_second_moment = integration.second_moments.copy()
         self.material = material
+        self.fbar_domains = fbar_domains
         self.stabilization_scale = float(stabilization_scale)
         self.stabilization_mode = stabilization_mode
         self.higher_tangent_step = float(higher_tangent_step)
@@ -158,15 +175,53 @@ class UpdatedLagrangianRKPMAssembler:
         self.num_nodes = model.number_of_nodes
         self.num_dofs = self.dimension*self.num_nodes
         self.integration_indices = integration.indices.copy()
+        if self.fbar_domains is not None:
+            if self.fbar_domains.number_of_domains != self.num_nodes:
+                raise ValueError(
+                    "F-bar must contain one domain per integration point")
+            if not np.array_equal(
+                    np.sort(self.integration_indices), np.arange(self.num_nodes)):
+                raise ValueError(
+                    "F-bar currently requires one active integration point per node")
+            for domain in self.fbar_domains.domains:
+                sources = domain.source_point_ids
+                expected_volume = float(np.sum(self.integration_volume[sources]))
+                if not np.isclose(
+                        domain.reference_volume, expected_volume,
+                        rtol=1.0e-13, atol=1.0e-14):
+                    raise ValueError(
+                        f"F-bar domain {domain.target_point_id} volume does not "
+                        "match the assembler integration weights")
+                expected_weights = self.integration_volume[sources]/expected_volume
+                if not np.allclose(
+                        domain.weights, expected_weights,
+                        rtol=1.0e-13, atol=1.0e-14):
+                    raise ValueError(
+                        f"F-bar domain {domain.target_point_id} weights are not "
+                        "reference-volume weights")
+            try:
+                self.material.volumetric_response(1.0)
+            except (AttributeError, NotImplementedError) as error:
+                raise TypeError(
+                    "F-bar requires an additive material volumetric_response") from error
         self._validate_geometry()
         self.model_external_force = assemble_model_body_force(
             model, approximation)
         self.dof_I = tuple(
             self._local_dofs(support) for support in self.supports)
+        self._build_fbar_supports()
         self._build_block_sparsity()
         self._configure_compiled_backend()
 
     def _configure_compiled_backend(self) -> None:
+        if self.fbar_domains is not None:
+            if self.assembly_backend not in ("auto", "python"):
+                raise ValueError(
+                    "nonlocal volumetric projection currently requires the "
+                    "python assembly backend")
+            self.use_compiled_assembly = False
+            self.assembly_backend_used = "python"
+            return
         common_compiled_geometry = (
             self.dimension == 3
             and np.array_equal(
@@ -188,14 +243,16 @@ class UpdatedLagrangianRKPMAssembler:
                 raise ValueError(
                     "the Taichi backend requires a 3-D updated-Lagrangian "
                     "Neo-Hookean model with one integration point per node")
-            if not taichi_punch.AVAILABLE:
+            if not taichi_updated_lagrangian.AVAILABLE:
                 raise ImportError(
                     "the selected Taichi assembly backend requires the optional "
                     "'taichi' package")
             self._build_packed_assembly_data()
-            self._taichi_backend = taichi_punch.TaichiUpdatedLagrangianBackend(
-                "cpu" if self.assembly_backend == "taichi_cpu" else "cuda",
-                self,
+            self._taichi_backend = (
+                taichi_updated_lagrangian.TaichiUpdatedLagrangianBackend(
+                    "cpu" if self.assembly_backend == "taichi_cpu" else "cuda",
+                    self,
+                )
             )
             self.use_compiled_assembly = False
             self.assembly_backend_used = self.assembly_backend
@@ -211,6 +268,29 @@ class UpdatedLagrangianRKPMAssembler:
         self.assembly_threads = numba_punch.set_num_threads(
             self.assembly_threads)
         self._build_packed_assembly_data()
+
+    def _build_fbar_supports(self) -> None:
+        """Cache every target domain's RKPM support union and global DOF map."""
+        if self.fbar_domains is None:
+            self.fbar_supports = ()
+            self.fbar_dofs = ()
+            self.fbar_local_support_positions = ()
+            return
+        patch_supports = []
+        patch_dofs = []
+        patch_positions = []
+        for domain in self.fbar_domains.domains:
+            support = np.unique(np.concatenate([
+                self.supports[ip] for ip in domain.source_point_ids]))
+            positions = {int(node): index for index, node in enumerate(support)}
+            patch_supports.append(support)
+            patch_dofs.append(self._local_dofs(support))
+            patch_positions.append(tuple(np.asarray(
+                [positions[int(node)] for node in self.supports[ip]], dtype=int)
+                for ip in domain.source_point_ids))
+        self.fbar_supports = tuple(patch_supports)
+        self.fbar_dofs = tuple(patch_dofs)
+        self.fbar_local_support_positions = tuple(patch_positions)
 
     @property
     def available_assembly_backends(self) -> tuple[str, ...]:
@@ -394,15 +474,163 @@ class UpdatedLagrangianRKPMAssembler:
                     self.local_block_positions[start:stop],
                     local_blocks.reshape(-1, self.dimension, self.dimension))
 
+        nonlocal_tangent = None
+        if self.fbar_domains is not None:
+            fbar_force, nonlocal_tangent, fbar_energy = (
+                self._assemble_fbar_volume(u, need_tangent=need_tangent))
+            f_int += fbar_force
+            W += fbar_energy
         K_T = None
         if need_tangent:
             K_T = self._tangent_bsr
+            if nonlocal_tangent is not None:
+                K_T = (K_T.tocsr()+nonlocal_tangent).tocsr()
         return SpatialAssemblyResult(
             residual=f_int-f_ext,
             internal_force=f_int,
             tangent=K_T,
             minimum_jacobian=float(J_min),
             strain_energy=float(W),
+        )
+
+    def _assemble_fbar_volume(self, u, need_tangent):
+        r"""Assemble overlapping-domain F-bar volume energy and derivatives.
+
+        For every target integration point ``I``, ``barJ_I=P_IC J_C`` and
+
+        ``R_I = V_I U'(barJ_I) bar_g_I``,
+
+        ``K_I = V_I [U'' outer(bar_g_I,bar_g_I) + U' bar_H_I]``.
+
+        The fixed reference-volume projection is fully differentiated, so
+        each target couples the union of the RKPM supports of its source-cell
+        domain.  Existing DEV Taylor terms remain outside this method.
+        """
+        force = np.zeros(self.num_dofs)
+        tangent_rows = []
+        tangent_columns = []
+        tangent_values = []
+        energy = 0.0
+
+        # Pass A: raw direct-NSRKPM kinematics for every source cell.  These
+        # quantities are shared by several overlapping target domains.
+        source_states = [None]*self.num_nodes
+        for source in self.integration_indices:
+            support = self.supports[source]
+            F, _ = deformation_kinematics(
+                u[support], self.gradients[source], self.hessians[source])
+            J = float(np.linalg.det(F))
+            if not np.isfinite(J) or J <= 0.0:
+                raise ValueError(
+                    f"integration point {source} has non-positive deformation "
+                    f"Jacobian; J={J}")
+            F_inv = np.linalg.inv(F)
+            # Row A is a_CA^T = Grad(Phi_A)^T F_C^-1.
+            a = self.gradients[source] @ F_inv[
+                :self.dimension, :self.dimension]
+            source_states[source] = (J, a)
+
+        for target, domain in enumerate(self.fbar_domains.domains):
+            support_union = self.fbar_supports[target]
+            dofs = self.fbar_dofs[target]
+            local_positions = self.fbar_local_support_positions[target]
+            support_count = support_union.size
+            bar_g_blocks = np.zeros((support_count, self.dimension))
+            bar_H = (np.zeros((self.dimension*support_count,)*2)
+                     if need_tangent else None)
+            bar_J = 0.0
+            for local_source, (source, weight) in enumerate(zip(
+                    domain.source_point_ids, domain.weights)):
+                J, a = source_states[source]
+                positions = local_positions[local_source]
+                bar_g_blocks[positions] += weight*J*a
+                bar_J += weight*J
+                if not need_tangent:
+                    continue
+                for local_a, position_a in enumerate(positions):
+                    row = slice(
+                        self.dimension*position_a,
+                        self.dimension*(position_a+1))
+                    for local_b, position_b in enumerate(positions):
+                        column = slice(
+                            self.dimension*position_b,
+                            self.dimension*(position_b+1))
+                        bar_H[row, column] += weight*J*(
+                            np.outer(a[local_a], a[local_b])
+                            - np.outer(a[local_b], a[local_a]))
+            if not np.isfinite(bar_J) or bar_J <= 0.0:
+                raise ValueError(
+                    f"F-bar domain {target} has non-positive projected "
+                    f"Jacobian; barJ={bar_J}")
+            response = self.material.volumetric_response(bar_J)
+            target_volume = self.integration_volume[target]
+            bar_g = bar_g_blocks.reshape(-1)
+            force[dofs] += target_volume*response.pressure*bar_g
+            energy += target_volume*response.energy
+            if not need_tangent:
+                continue
+            K_domain = target_volume*(
+                response.tangent*np.outer(bar_g, bar_g)
+                + response.pressure*bar_H)
+            tangent_rows.append(np.repeat(dofs, dofs.size))
+            tangent_columns.append(np.tile(dofs, dofs.size))
+            tangent_values.append(K_domain.reshape(-1))
+
+        tangent = None
+        if need_tangent:
+            tangent = coo_matrix((
+                np.concatenate(tangent_values),
+                (np.concatenate(tangent_rows),
+                 np.concatenate(tangent_columns))),
+                shape=(self.num_dofs, self.num_dofs)).tocsr()
+        return force, tangent, float(energy)
+
+    def evaluate_fbar_state(self, displacement_coefficients) -> FBarProjectionState:
+        """Recover raw/projected J and tension-positive volume pressures."""
+        if self.fbar_domains is None:
+            raise ValueError("F-bar is not enabled on this assembler")
+        u = np.asarray(displacement_coefficients, dtype=float)
+        if u.shape != (self.num_nodes, self.dimension):
+            raise ValueError(
+                f"displacement u must have shape "
+                f"({self.num_nodes}, {self.dimension})")
+        raw_jacobian = np.empty(self.num_nodes)
+        raw_deformation = np.empty((self.num_nodes, 3, 3))
+        for ip in self.integration_indices:
+            support = self.supports[ip]
+            F, _ = deformation_kinematics(
+                u[support], self.gradients[ip], self.hessians[ip])
+            raw_deformation[ip] = F
+            raw_jacobian[ip] = np.linalg.det(F)
+        if np.any(~np.isfinite(raw_jacobian)) or np.any(raw_jacobian <= 0.0):
+            invalid = int(np.flatnonzero(
+                (~np.isfinite(raw_jacobian)) | (raw_jacobian <= 0.0))[0])
+            raise ValueError(
+                f"integration point {invalid} has non-positive deformation "
+                f"Jacobian; J={raw_jacobian[invalid]}")
+        projected_jacobian = self.fbar_domains.project(raw_jacobian)
+        raw_pressure = np.array([
+            self.material.volumetric_response(J).pressure
+            for J in raw_jacobian])
+        projected_pressure = np.array([
+            self.material.volumetric_response(J).pressure
+            for J in projected_jacobian])
+        effective_pressure = self.fbar_domains.effective_source_values(
+            projected_pressure, self.integration_volume,
+            self.integration_volume)
+        projected_deformation = reconstruct_fbar_deformation_gradients(
+            raw_deformation, raw_jacobian, projected_jacobian,
+            self.dimension)
+        return FBarProjectionState(
+            raw_jacobian=raw_jacobian,
+            projected_jacobian=projected_jacobian,
+            raw_pressure=raw_pressure,
+            projected_pressure=projected_pressure,
+            effective_pressure=effective_pressure,
+            raw_deformation_gradient=raw_deformation,
+            projected_deformation_gradient=projected_deformation,
+            domain_size=self.fbar_domains.domain_sizes,
+            domain_volume=self.fbar_domains.domain_volumes,
         )
 
     def _assemble_compiled_punch(
@@ -487,6 +715,16 @@ class UpdatedLagrangianRKPMAssembler:
             S_stab = resp.second_piola_iso
             D_stab = resp.tangent_iso
             σ_stab = resp.cauchy_iso
+        if self.fbar_domains is None:
+            D_standard = resp.tangent
+            σ_standard = resp.cauchy
+            W_standard = resp.energy
+        else:
+            # F-bar is the only active volume-energy channel.  The existing
+            # DEV Taylor stabilization above remains exactly isochoric.
+            D_standard = resp.tangent_iso
+            σ_standard = resp.cauchy_iso
+            W_standard = resp.energy_iso
         # S_,a = dS/dE : E_,a  (reference stress grad_φ_I), Voigt form
         grad_S_stab = np.array([
             stress_from_voigt(D_stab @ item) for item in grad_e_GL])
@@ -509,7 +747,7 @@ class UpdatedLagrangianRKPMAssembler:
 
         # Standard internal force:  f = omega J (A : sigma)
         f_I = V_I*resp.jacobian*np.einsum(
-            "qij,ij->q", A, resp.cauchy)
+            "qij,ij->q", A, σ_standard)
         use_stab = (
             self.stabilization_mode != "none"
             and self.stabilization_scale > 0.0)
@@ -520,7 +758,7 @@ class UpdatedLagrangianRKPMAssembler:
                 * np.einsum(
                     "ab,qaij,bij->q", M_I, A_stab, grad_σ_stab))
         if not need_tangent:
-            return f_I, None, resp.jacobian, resp.energy
+            return f_I, None, resp.jacobian, W_standard
 
         H_stab = None
         if use_stab:
@@ -545,15 +783,15 @@ class UpdatedLagrangianRKPMAssembler:
                 V_I, M_I, F, grad_F, F_inv, resp, grad_E_GL, grad_e_GL,
                 S_stab, D_stab, σ_stab, grad_S_stab,
                 α, Q, grad_σ_stab, A, grad_A, A_stab,
-                dF, grad_dF, H_stab,
+                D_standard, σ_standard, dF, grad_dF, H_stab,
                 use_stab)
-        return f_I, K_I, resp.jacobian, resp.energy
+        return f_I, K_I, resp.jacobian, W_standard
 
     def _point_directional_tangent(
             self, V_I, M_I, F, grad_F, F_inv, resp, grad_E_GL, grad_e_GL,
             S_stab, D_stab, σ_stab, grad_S_stab,
             α, Q, grad_σ_stab, A, grad_A, A_stab,
-            dF, grad_dF, H_stab,
+            D_standard, σ_standard, dF, grad_dF, H_stab,
             use_stab):
         """Tangent column for one increment direction ``(particle, component)``.
 
@@ -574,18 +812,18 @@ class UpdatedLagrangianRKPMAssembler:
         tr_L = float(np.trace(L))
         dE = self._sym(F.T @ dF)
         de = strain_to_voigt(dE)
-        dS = stress_from_voigt(resp.tangent @ de)
+        dS = stress_from_voigt(D_standard @ de)
         # delta sigma = -tr(L) sigma + L sigma + sigma L^T + F (dS:dE) F^T / J
         dσ = (
-            -tr_L*resp.cauchy
-            + L @ resp.cauchy
-            + resp.cauchy @ L.T
+            -tr_L*σ_standard
+            + L @ σ_standard
+            + σ_standard @ L.T
             + F @ dS @ F.T/resp.jacobian)
         dA = -np.einsum("qij,jk->qik", A, L)
         # d(omega J A:sigma)/du  =  omega J [ tr(L)(A:sigma) + delta A:sigma + A:dσ ]
         K_col = V_I*resp.jacobian*(
-            tr_L*np.einsum("qij,ij->q", A, resp.cauchy)
-            + np.einsum("qij,ij->q", dA, resp.cauchy)
+            tr_L*np.einsum("qij,ij->q", A, σ_standard)
+            + np.einsum("qij,ij->q", dA, σ_standard)
             + np.einsum("qij,ij->q", A, dσ))
         if not use_stab:
             return K_col

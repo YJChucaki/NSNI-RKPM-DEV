@@ -24,12 +24,37 @@ from data_io.vtk import validate_vtu, write_point_data_vtu_3d  # noqa: E402
 
 ARCHIVE_NAME = "load_step_fields.npz"
 SERIES_DIRECTORY = "vtk_load_steps"
+CELL_ARCHIVE_NAME = "mesh_cells.npz"
+
+
+def _pack_cells(cells):
+    """Pack mesh cell blocks into arrays that can be stored without pickle."""
+    connectivity = []
+    offsets = [0]
+    types_array_list = []
+    types = {"vertex": 1, "line": 3, "triangle": 5, "quad": 9,
+             "tetra": 10, "hexahedron": 12, "wedge": 13, "pyramid": 14}
+    for block in cells:
+        cell_type = getattr(block, "cell_type", None)
+        if cell_type not in types:
+            raise ValueError(f"unsupported VTK cell type: {cell_type!r}")
+        values = np.asarray(getattr(block, "connectivity", ()), dtype=np.int32)
+        if values.ndim != 2:
+            raise ValueError("cell connectivity must be rank two")
+        connectivity.append(values.reshape(-1))
+        offsets.extend(offsets[-1] + values.shape[1] * np.arange(1, values.shape[0] + 1))
+        types_array = np.full(values.shape[0], types[cell_type], dtype=np.int32)
+        types_array_list.append(types_array)
+    if not connectivity:
+        raise ValueError("cells must contain at least one cell block")
+    return (np.concatenate(connectivity), np.asarray(offsets[1:], dtype=np.int32),
+            np.concatenate(types_array_list))
 
 
 def save_load_step_fields(
         case_folder: Path, load_factors: np.ndarray,
         displacement: np.ndarray, pressure: np.ndarray,
-        stress: np.ndarray) -> Path:
+        stress: np.ndarray, cells=None) -> Path:
     """Save exact converged nodal fields, including the zero-load frame."""
     case_folder = Path(case_folder)
     case_folder.mkdir(parents=True, exist_ok=True)
@@ -56,6 +81,11 @@ def save_load_step_fields(
         archive, load_factors=load_factors,
         displacement_mm=displacement, pressure_mpa=pressure,
         cauchy_stress_mpa=stress)
+    if cells is not None:
+        connectivity, offsets, types = _pack_cells(cells)
+        np.savez_compressed(
+            case_folder/CELL_ARCHIVE_NAME, connectivity=connectivity,
+            offsets=offsets, types=types)
     return archive
 
 
@@ -87,6 +117,41 @@ def export_vtk_series(case_folder: Path, twist_degrees: float = 360.0) -> Path:
         raise ValueError("twist_degrees must be positive and finite")
     nodes, factors, displacement, pressure, stress = load_load_step_fields(
         case_folder)
+    cell_archive = case_folder/CELL_ARCHIVE_NAME
+    cells = None
+    if cell_archive.is_file():
+        with np.load(cell_archive) as archive:
+            connectivity = np.asarray(archive["connectivity"], dtype=np.int32)
+            offsets = np.asarray(archive["offsets"], dtype=np.int32)
+            types = np.asarray(archive["types"], dtype=np.int32)
+        type_names = {1: "vertex", 3: "line", 5: "triangle", 9: "quad",
+                      10: "tetra", 12: "hexahedron", 13: "wedge", 14: "pyramid"}
+        blocks = []
+        start = 0
+        for offset, vtk_type in zip(offsets, types):
+            width = int(offset) - start
+            name = type_names.get(int(vtk_type))
+            if name is None:
+                raise ValueError(f"unsupported VTK cell type: {vtk_type}")
+            blocks.append((name, start, int(offset), width))
+            start = int(offset)
+        # Rebuild the lightweight CellBlock protocol expected by the writer.
+        class _CellBlock:
+            def __init__(self, cell_type, values):
+                self.cell_type = cell_type
+                self.connectivity = values
+        grouped = []
+        for name in dict.fromkeys(item[0] for item in blocks):
+            selected = [item for item in blocks if item[0] == name]
+            widths = {item[3] for item in selected}
+            if len(widths) != 1:
+                raise ValueError("mixed-width cells of one type are unsupported")
+            width = widths.pop()
+            values = np.asarray([
+                connectivity[item[1]:item[2]]
+                for item in selected], dtype=np.int32).reshape(-1, width)
+            grouped.append(_CellBlock(name, values))
+        cells = tuple(grouped)
     output = case_folder/SERIES_DIRECTORY
     output.mkdir(parents=True, exist_ok=True)
     for stale_frame in output.glob("twist_*.vtu"):
@@ -98,7 +163,8 @@ def export_vtk_series(case_folder: Path, twist_degrees: float = 360.0) -> Path:
         vtk_path = output/filename
         write_point_data_vtu_3d(
             vtk_path, nodes, displacement[index], pressure[index], stress[index],
-            f"{case_folder.name}: load step {index}, lambda={factor:.12g}")
+            f"{case_folder.name}: load step {index}, lambda={factor:.12g}",
+            cells=cells)
         validate_vtu(vtk_path)
         magnitude = np.linalg.norm(displacement[index], axis=1)
         angle = float(twist_degrees)*float(factor)

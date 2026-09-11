@@ -15,11 +15,11 @@ ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(ROOT.parent/"src"))
 
 from approximation import meshfree as ns  # noqa: E402
-from hyperelastic import (  # noqa: E402
+from assemble import total_lagrangian_from_legacy_2d  # noqa: E402
+from materials import NeoHookean  # noqa: E402
+from solvers import (  # noqa: E402
     LoadSteppedNewtonSolver,
-    NeoHookean,
     NewtonOptions,
-    total_lagrangian_from_legacy_2d,
 )
 from assemble.elasticity import assemble_vector_load  # noqa: E402
 

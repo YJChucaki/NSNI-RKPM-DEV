@@ -143,7 +143,7 @@ def main() -> None:
     arrow(draw, [(1175, 832), (1240, 832)])
 
     node(draw, (1610, 755, 2055, 910),
-         "一致切线 K_T\nNIRKPM：Taichi\nNSRKPM/DEV：src 高阶稳定切线",
+         "一致切线 K_T\nNIRKPM：Taichi\nNSRKPM/DEV：Taichi 高阶稳定切线",
          "backend", 22, True)
     arrow(draw, [(1540, 832), (1610, 832)], "否", (1552, 792), "#B42318")
     node(draw, (1610, 965, 2055, 1085),

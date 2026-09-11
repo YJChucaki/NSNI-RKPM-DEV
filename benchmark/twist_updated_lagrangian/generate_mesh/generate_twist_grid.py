@@ -1,8 +1,9 @@
-"""Generate Cartesian Gmsh 2.2 meshes for the square-bar twist benchmark.
+"""Generate Gmsh 2.2 meshes for the square-bar twist benchmark.
 
 The domain is ``[-0.5, 0.5] x [-0.5, 0.5] x [0, 6]`` mm.  The solver reads
-the generated mesh through ``src.preprocessing.readers.read_msh`` and derives
-centered nodal integration cells from its Cartesian coordinates.
+the generated mesh through ``src.preprocessing.readers.read_msh``. Uniform
+meshes are Cartesian and transfinite; nonuniform meshes are genuinely
+unstructured tetrahedral meshes produced without Transfinite constraints.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+import gmsh
 import numpy as np
 
 
@@ -18,17 +20,10 @@ DOMAIN_MIN = np.array([-0.5, -0.5, 0.0])
 DOMAIN_MAX = np.array([0.5, 0.5, 6.0])
 DEFAULT_NODES = (5, 5, 30)
 MESH_TYPE = "tet4"
-MSH_FILENAME = "twist_{mesh_type}_uniform_{nx}x{ny}x{nz}.msh"
+MESH_DISTRIBUTIONS = ("uniform", "nonuniform")
+MSH_FILENAME = "twist_{mesh_type}_{mesh_distribution}_{nx}x{ny}x{nz}.msh"
 
 _ELEMENT_NUMBER = {"tet4": 4, "hex8": 5}
-_TET4_SPLIT = (
-    (0, 1, 3, 7),
-    (0, 3, 2, 7),
-    (0, 2, 6, 7),
-    (0, 6, 4, 7),
-    (0, 4, 5, 7),
-    (0, 5, 1, 7),
-)
 
 
 def parse_nodes(value: str) -> tuple[int, int, int]:
@@ -46,65 +41,61 @@ def generate_mesh(
         output: Path,
         nodes: tuple[int, int, int] = DEFAULT_NODES,
         mesh_type: str = MESH_TYPE,
+        mesh_distribution: str = "uniform",
         ) -> Path:
-    """Write one uniform Cartesian Gmsh mesh of the twist bar."""
+    """Write a Cartesian or unstructured mesh using the Gmsh API.
+
+    For an unstructured mesh, ``nodes`` specifies the target resolution used
+    to derive a characteristic edge length; the actual node count is selected
+    by Gmsh and is therefore not exactly ``nx*ny*nz``.
+    """
     if len(nodes) != 3 or min(nodes) < 3:
         raise ValueError("nodes must contain three counts >= 3")
     if mesh_type not in _ELEMENT_NUMBER:
         raise ValueError("mesh_type must be one of " + ", ".join(_ELEMENT_NUMBER))
-
-    nx, ny, nz = nodes
-    axes = tuple(
-        np.linspace(DOMAIN_MIN[axis], DOMAIN_MAX[axis], count)
-        for axis, count in enumerate(nodes)
-    )
-    flat = np.arange(nx * ny * nz)
-    i = flat % nx
-    j = (flat // nx) % ny
-    k = flat // (nx * ny)
-    points = np.column_stack((axes[0][i], axes[1][j], axes[2][k]))
-
-    def index(ii: int, jj: int, kk: int) -> int:
-        return ii + nx * (jj + ny * kk)
-
-    elements: list[tuple[int, ...]] = []
-    for kk in range(nz - 1):
-        for jj in range(ny - 1):
-            for ii in range(nx - 1):
-                corner = (
-                    index(ii, jj, kk), index(ii + 1, jj, kk),
-                    index(ii, jj + 1, kk), index(ii + 1, jj + 1, kk),
-                    index(ii, jj, kk + 1), index(ii + 1, jj, kk + 1),
-                    index(ii, jj + 1, kk + 1), index(ii + 1, jj + 1, kk + 1),
-                )
-                if mesh_type == "hex8":
-                    elements.append(corner)
-                else:
-                    elements.extend(
-                        tuple(corner[local] for local in split)
-                        for split in _TET4_SPLIT
-                    )
+    if mesh_distribution not in MESH_DISTRIBUTIONS:
+        raise ValueError("mesh_distribution must be one of " +
+                         ", ".join(MESH_DISTRIBUTIONS))
+    if mesh_distribution == "nonuniform" and mesh_type != "tet4":
+        raise ValueError(
+            "nonuniform generation supports tet4 only; unconstrained Gmsh "
+            "volume meshing does not guarantee an all-hex8 mesh")
 
     output = output.expanduser().resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
-    lines = [
-        "$MeshFormat", "2.2 0 8", "$EndMeshFormat",
-        "$PhysicalNames", "1", '3 1 "twist_domain"', "$EndPhysicalNames",
-        "$Nodes", str(len(points)),
-    ]
-    lines.extend(
-        f"{number} {' '.join(f'{value:.15g}' for value in point)}"
-        for number, point in enumerate(points, start=1)
-    )
-    lines.extend(("$EndNodes", "$Elements", str(len(elements))))
-    element_number = _ELEMENT_NUMBER[mesh_type]
-    lines.extend(
-        f"{number} {element_number} 2 1 1 "
-        + " ".join(str(node + 1) for node in element)
-        for number, element in enumerate(elements, start=1)
-    )
-    lines.append("$EndElements")
-    output.write_text("\n".join(lines) + "\n", encoding="ascii")
+    gmsh.initialize()
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.option.setNumber("Mesh.MshFileVersion", 2.2)
+        gmsh.model.add("twist")
+        volume = gmsh.model.occ.addBox(
+            float(DOMAIN_MIN[0]), float(DOMAIN_MIN[1]), float(DOMAIN_MIN[2]),
+            float(DOMAIN_MAX[0] - DOMAIN_MIN[0]),
+            float(DOMAIN_MAX[1] - DOMAIN_MIN[1]),
+            float(DOMAIN_MAX[2] - DOMAIN_MIN[2]))
+        gmsh.model.occ.synchronize()
+        if mesh_distribution == "uniform":
+            for dimension, tag in gmsh.model.getEntities(1):
+                bounds = gmsh.model.getBoundingBox(dimension, tag)
+                lengths = np.asarray(bounds[3:])-np.asarray(bounds[:3])
+                axis = int(np.argmax(lengths))
+                gmsh.model.mesh.setTransfiniteCurve(tag, nodes[axis])
+            for _, tag in gmsh.model.getEntities(2):
+                gmsh.model.mesh.setTransfiniteSurface(tag)
+                if mesh_type == "hex8":
+                    gmsh.model.mesh.setRecombine(2, tag)
+            gmsh.model.mesh.setTransfiniteVolume(volume)
+        else:
+            target_spacing = float(np.median(
+                (DOMAIN_MAX-DOMAIN_MIN)/(np.asarray(nodes)-1)))
+            gmsh.model.mesh.setSize(
+                gmsh.model.getEntities(0), target_spacing)
+        gmsh.model.addPhysicalGroup(3, [volume], 1)
+        gmsh.model.setPhysicalName(3, 1, "twist_domain")
+        gmsh.model.mesh.generate(3)
+        gmsh.write(str(output))
+    finally:
+        gmsh.finalize()
     return output
 
 
@@ -112,18 +103,25 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--nodes", type=parse_nodes, default=DEFAULT_NODES)
     parser.add_argument("--mesh-type", choices=tuple(_ELEMENT_NUMBER), default=MESH_TYPE)
+    parser.add_argument(
+        "--mesh-distribution", choices=MESH_DISTRIBUTIONS, default="uniform",
+        help="uniform Cartesian or nonuniform unstructured tetrahedral mesh")
     parser.add_argument("--output-dir", type=Path, default=CASE_ROOT / "msh")
     parser.add_argument("--filename", default=MSH_FILENAME)
     arguments = parser.parse_args()
     nx, ny, nz = arguments.nodes
     filename = arguments.filename.format(
-        mesh_type=arguments.mesh_type, nx=nx, ny=ny, nz=nz)
+        mesh_type=arguments.mesh_type,
+        mesh_distribution=arguments.mesh_distribution,
+        nx=nx, ny=ny, nz=nz)
     path = generate_mesh(
-        arguments.output_dir / filename, arguments.nodes, arguments.mesh_type)
-    cells_per_box = 6 if arguments.mesh_type == "tet4" else 1
-    elements = (nx - 1) * (ny - 1) * (nz - 1) * cells_per_box
-    print(f"nodes: {nx * ny * nz}")
-    print(f"elements: {elements}")
+        arguments.output_dir / filename, arguments.nodes, arguments.mesh_type,
+        arguments.mesh_distribution)
+    lines = path.read_text(encoding="ascii").splitlines()
+    node_count = int(lines[lines.index("$Nodes")+1])
+    element_count = int(lines[lines.index("$Elements")+1])
+    print(f"nodes: {node_count}")
+    print(f"elements: {element_count}")
     print(f"volume: {float(np.prod(DOMAIN_MAX - DOMAIN_MIN)):.16g} mm^3")
     print(f"wrote: {path}")
 

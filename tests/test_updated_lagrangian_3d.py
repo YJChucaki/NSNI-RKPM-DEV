@@ -10,9 +10,11 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/"src"))
 
-from updated_lagrangian import (  # noqa: E402
+from assemble import (  # noqa: E402
     ASSEMBLY_BACKENDS,
     UpdatedLagrangianRKPMAssembler,
+)
+from materials import (  # noqa: E402
     UpdatedLagrangianPunchNeoHookean,
 )
 from approximation.meshfree.geometry import RkpmApproximationData  # noqa: E402
@@ -21,7 +23,7 @@ from core.tensor import strain_to_voigt, stress_to_voigt  # noqa: E402
 from integration import NodalIntegrationData  # noqa: E402
 from formulations.updated_lagrangian.kinematics import deviatoric  # noqa: E402
 from acceleration.numba import punch_assembly as numba_punch  # noqa: E402
-from assemble import taichi_punch  # noqa: E402
+from assemble import taichi_updated_lagrangian  # noqa: E402
 
 
 def synthetic_3d_assembler(
@@ -241,7 +243,7 @@ class TestUpdatedLagrangianThreeDimensionalAssembly(unittest.TestCase):
         if numba_punch.AVAILABLE:
             numba = synthetic_3d_assembler(0.0, "none", assembly_backend="numba")
             self.assertEqual(numba.assembly_backend_used, "numba")
-        if taichi_punch.AVAILABLE:
+        if taichi_updated_lagrangian.AVAILABLE:
             taichi = synthetic_3d_assembler(0.0, "none", assembly_backend="taichi_cpu")
             self.assertEqual(taichi.assembly_backend_used, "taichi_cpu")
             backend = taichi._taichi_backend
@@ -257,7 +259,7 @@ class TestUpdatedLagrangianThreeDimensionalAssembly(unittest.TestCase):
                 taichi.local_block_positions)
             self.assertEqual(
                 backend.material_kind,
-                taichi_punch.MATERIAL_PUNCH_NEO_HOOKEAN)
+                taichi_updated_lagrangian.MATERIAL_PUNCH_NEO_HOOKEAN)
 
     @unittest.skipUnless(numba_punch.AVAILABLE, "optional Numba is not installed")
     def test_numba_backend_matches_python_backend(self):
@@ -287,7 +289,7 @@ class TestUpdatedLagrangianThreeDimensionalAssembly(unittest.TestCase):
                     python_state.strain_energy, places=11)
 
     @unittest.skipUnless(
-        taichi_punch.AVAILABLE and numba_punch.AVAILABLE,
+        taichi_updated_lagrangian.AVAILABLE and numba_punch.AVAILABLE,
         "optional Taichi and Numba are not installed")
     def test_backend_matrix_comparison_zero_and_finite_states(self):
         """Compare residuals and tangent directional derivatives by backend."""

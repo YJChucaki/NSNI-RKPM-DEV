@@ -8,15 +8,12 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"src"))
 
-from hyperelastic import (  # noqa: E402
+from core import engineering_strain_basis, strain_to_voigt, stress_to_voigt  # noqa: E402
+from formulations.hyperelastic import b_green_3d, b_green_plane_strain  # noqa: E402
+from materials import (  # noqa: E402
     ElguedjNeoHookean,
     NeoHookean,
     PunchNeoHookean,
-    b_green_3d,
-    b_green_plane_strain,
-    engineering_strain_basis,
-    strain_to_voigt,
-    stress_to_voigt,
 )
 
 

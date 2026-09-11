@@ -206,6 +206,41 @@ def assemble_vector_load(
     return f_ext
 
 
+def assemble_direct_vector_load(
+        num_nodes: int,
+        dimension: int,
+        weights: np.ndarray,
+        values: np.ndarray,
+        node_indices: np.ndarray | None = None) -> np.ndarray:
+    r"""Assemble ``f_I = w_I b_I`` directly on selected nodal DOFs.
+
+    Unlike :func:`assemble_vector_load`, this routine does not reconstruct the
+    load with meshfree shape functions.  It is therefore the force analogue of
+    directly prescribing nodal displacement coefficients: each selected node
+    receives its own weighted load even when the approximation is
+    non-interpolatory.
+    """
+    num_nodes = int(num_nodes)
+    dimension = int(dimension)
+    if num_nodes < 0 or dimension <= 0:
+        raise ValueError("num_nodes must be non-negative and dimension positive")
+    weights = np.asarray(weights, dtype=float)
+    values = np.asarray(values, dtype=float)
+    if weights.shape != (num_nodes,):
+        raise ValueError("weights must have shape (num_nodes,)")
+    if values.shape != (num_nodes, dimension):
+        raise ValueError("values must have shape (num_nodes, dimension)")
+    indices = (np.arange(num_nodes, dtype=int) if node_indices is None
+               else np.asarray(node_indices, dtype=int))
+    if indices.ndim != 1:
+        raise ValueError("node_indices must be one-dimensional")
+    if np.any(indices < 0) or np.any(indices >= num_nodes):
+        raise IndexError("node_indices contains an out-of-range node")
+    force = np.zeros((num_nodes, dimension))
+    np.add.at(force, indices, weights[indices, None]*values[indices])
+    return force.ravel()
+
+
 def assemble_model_body_force(
         model: ComputationalModel,
         approximation: RkpmApproximationData) -> np.ndarray:

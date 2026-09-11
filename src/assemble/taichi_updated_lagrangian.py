@@ -4,8 +4,7 @@ The spatial integration point calculation (deformation gradient, Neo-Hookean
 response, consistent tangent and 3-by-3 BSR scatter) is executed in Taichi.
 Both the punch material and the decoupled Neo-Hookean law used by the
 finite-torsion benchmark are supported.  The analytic NSRKPM/NSRKPMDEV
-stabilization tangent is compiled for the punch material; other materials keep
-the shared reference tangent as a compatibility fallback.
+stabilization tangent is compiled for both materials.
 """
 
 import os
@@ -78,6 +77,75 @@ if AVAILABLE:
                     (4.0 / 3.0) * self._trace(dE) * aya
                     +(4.0 / 3.0) * self._trace(dE_var) * axa
                     -(4.0 * I1 / 3.0) * cross)
+            return result
+
+        @ti.func
+        def _decoupled_iso_tangent_action(self, Cinv, I1, Jm23, dE):
+            contraction = self._contract(Cinv, dE)
+            inverse_increment_inverse = Cinv @ dE @ Cinv
+            identity = ti.Matrix.identity(ti.f64, 3)
+            return self.mu * Jm23 * (
+                -(2.0 / 3.0) * contraction
+                * (identity - I1 * Cinv / 3.0)
+                -(2.0 / 3.0) * self._trace(dE) * Cinv
+                +(2.0 * I1 / 3.0) * inverse_increment_inverse)
+
+        @ti.func
+        def _decoupled_vol_tangent_action(self, Cinv, J2, dE):
+            contraction = self._contract(Cinv, dE)
+            return self.kappa * (
+                J2 * contraction * Cinv
+                -(J2 - 1.0) * (Cinv @ dE @ Cinv))
+
+        @ti.func
+        def _decoupled_tangent_action(
+                self, Cinv, I1, Jm23, J2, channel, dE):
+            result = self._decoupled_iso_tangent_action(
+                Cinv, I1, Jm23, dE)
+            if channel == 1:
+                result += self._decoupled_vol_tangent_action(Cinv, J2, dE)
+            return result
+
+        @ti.func
+        def _decoupled_tangent_variation_action(
+                self, Cinv, I1, Jm23, J2, channel, dE_var, dE):
+            """Return the analytic decoupled ``delta(D):dE`` action."""
+            identity = ti.Matrix.identity(ti.f64, 3)
+            q_var = self._contract(Cinv, dE_var)
+            q_inc = self._contract(Cinv, dE)
+            trace_var = self._trace(dE_var)
+            trace_inc = self._trace(dE)
+            inverse_var_inverse = Cinv @ dE_var @ Cinv
+            delta_Cinv = -2.0 * inverse_var_inverse
+            inverse_inc_inverse = Cinv @ dE @ Cinv
+            delta_q_inc = self._contract(delta_Cinv, dE)
+            projector = identity - I1 * Cinv / 3.0
+            delta_projector = (
+                -(2.0 / 3.0) * trace_var * Cinv
+                -(I1 / 3.0) * delta_Cinv)
+            delta_inverse_inc_inverse = (
+                delta_Cinv @ dE @ Cinv
+                + Cinv @ dE @ delta_Cinv)
+            iso_bracket = (
+                -(2.0 / 3.0) * q_inc * projector
+                -(2.0 / 3.0) * trace_inc * Cinv
+                +(2.0 * I1 / 3.0) * inverse_inc_inverse)
+            delta_iso_bracket = (
+                -(2.0 / 3.0) * (
+                    delta_q_inc * projector + q_inc * delta_projector)
+                -(2.0 / 3.0) * trace_inc * delta_Cinv
+                +(4.0 / 3.0) * trace_var * inverse_inc_inverse
+                +(2.0 * I1 / 3.0) * delta_inverse_inc_inverse)
+            result = self.mu * Jm23 * (
+                delta_iso_bracket -(2.0 / 3.0) * q_var * iso_bracket)
+            if channel == 1:
+                delta_J2 = 2.0 * J2 * q_var
+                result += self.kappa * (
+                    delta_J2 * q_inc * Cinv
+                    + J2 * delta_q_inc * Cinv
+                    + J2 * q_inc * delta_Cinv
+                    - delta_J2 * inverse_inc_inverse
+                    - (J2 - 1.0) * delta_inverse_inc_inverse)
             return result
 
         @ti.func
@@ -479,9 +547,10 @@ if AVAILABLE:
                                     standard + gamma * self.vol[ip] * J * value)
 
         @ti.kernel
-        def _assemble_punch_stabilized_tangent_compact(
-                self, channel: ti.i32, gamma: ti.f64):
-            """Analytic punch stabilization tangent with compact direction loops."""
+        def _assemble_stabilized_tangent_compact(
+                self, channel: ti.i32, gamma: ti.f64,
+                material_kind: ti.i32):
+            """Analytic stabilized tangent with compact direction loops."""
             for ip in range(self.n):
                 size = self.sizes[ip]
                 F = ti.Matrix.identity(ti.f64, 3)
@@ -506,9 +575,20 @@ if AVAILABLE:
                 Finv = F.inverse()
                 identity = ti.Matrix.identity(ti.f64, 3)
                 I1 = self._trace(C)
-                g = self.lam * ti.log(J) - self.mu
-                S = self.mu * identity + g * Cinv
-                Siso = self.mu * (identity - I1 * Cinv / 3.0)
+                g = 0.0
+                Jm23 = J ** (-2.0 / 3.0)
+                J2 = J * J
+                S = ti.Matrix.zero(ti.f64, 3, 3)
+                Siso = ti.Matrix.zero(ti.f64, 3, 3)
+                if material_kind == MATERIAL_PUNCH_NEO_HOOKEAN:
+                    g = self.lam * ti.log(J) - self.mu
+                    S = self.mu * identity + g * Cinv
+                    Siso = self.mu * (identity - I1 * Cinv / 3.0)
+                else:
+                    Siso = self.mu * Jm23 * (
+                        identity - I1 * Cinv / 3.0)
+                    Svol = 0.5 * self.kappa * (J2 - 1.0) * Cinv
+                    S = Siso + Svol
                 sigma = F @ S @ F.transpose() / J
                 sigma_iso = F @ Siso @ F.transpose() / J
                 Sstab = S if channel == 1 else Siso
@@ -522,11 +602,16 @@ if AVAILABLE:
                 for direction in range(3):
                     gradF_a = self._stack_matrix(gradF, direction)
                     gradE_a = self._sym(F.transpose() @ gradF_a)
-                    gradS_a = self._total_tangent_action(
-                        Cinv, g, gradE_a)
-                    if channel == 2:
-                        gradS_a = self._iso_tangent_action(
-                            Cinv, I1, gradE_a)
+                    gradS_a = ti.Matrix.zero(ti.f64, 3, 3)
+                    if material_kind == MATERIAL_PUNCH_NEO_HOOKEAN:
+                        gradS_a = self._total_tangent_action(
+                            Cinv, g, gradE_a)
+                        if channel == 2:
+                            gradS_a = self._iso_tangent_action(
+                                Cinv, I1, gradE_a)
+                    else:
+                        gradS_a = self._decoupled_tangent_action(
+                            Cinv, I1, Jm23, J2, channel, gradE_a)
                     alpha_a = self._trace(Finv @ gradF_a)
                     Q_a = (
                         gradF_a @ Sstab @ F.transpose()
@@ -559,13 +644,23 @@ if AVAILABLE:
                         L = dF @ Finv
                         trL = self._trace(L)
                         dE = self._sym(F.transpose() @ dF)
-                        dS = self._total_tangent_action(Cinv, g, dE)
+                        dS = ti.Matrix.zero(ti.f64, 3, 3)
+                        if material_kind == MATERIAL_PUNCH_NEO_HOOKEAN:
+                            dS = self._total_tangent_action(Cinv, g, dE)
+                        else:
+                            dS = self._decoupled_tangent_action(
+                                Cinv, I1, Jm23, J2, 1, dE)
                         dsigma = (
                             -trL * sigma + L @ sigma + sigma @ L.transpose()
                             + F @ dS @ F.transpose() / J)
                         dSstab = dS
                         if channel == 2:
-                            dSstab = self._iso_tangent_action(Cinv, I1, dE)
+                            if material_kind == MATERIAL_PUNCH_NEO_HOOKEAN:
+                                dSstab = self._iso_tangent_action(
+                                    Cinv, I1, dE)
+                            else:
+                                dSstab = self._decoupled_tangent_action(
+                                    Cinv, I1, Jm23, J2, 2, dE)
                         dsigma_stab = (
                             -trL * sigma_stab
                             + L @ sigma_stab + sigma_stab @ L.transpose()
@@ -589,17 +684,28 @@ if AVAILABLE:
                             grad_dE = self._sym(
                                 dF.transpose() @ gradF_a
                                 + F.transpose() @ grad_dF_a)
-                            grad_dS = (
-                                self._tangent_variation_action(
-                                    Cinv, I1, g, channel, dE, gradE_a)
-                                + self._total_tangent_action(
-                                    Cinv, g, grad_dE))
-                            if channel == 2:
+                            grad_dS = ti.Matrix.zero(ti.f64, 3, 3)
+                            if material_kind == MATERIAL_PUNCH_NEO_HOOKEAN:
                                 grad_dS = (
                                     self._tangent_variation_action(
                                         Cinv, I1, g, channel, dE, gradE_a)
-                                    + self._iso_tangent_action(
-                                        Cinv, I1, grad_dE))
+                                    + self._total_tangent_action(
+                                        Cinv, g, grad_dE))
+                                if channel == 2:
+                                    grad_dS = (
+                                        self._tangent_variation_action(
+                                            Cinv, I1, g, channel,
+                                            dE, gradE_a)
+                                        + self._iso_tangent_action(
+                                            Cinv, I1, grad_dE))
+                            else:
+                                grad_dS = (
+                                    self._decoupled_tangent_variation_action(
+                                        Cinv, I1, Jm23, J2, channel,
+                                        dE, gradE_a)
+                                    + self._decoupled_tangent_action(
+                                        Cinv, I1, Jm23, J2, channel,
+                                        grad_dE))
                             dQ = (
                                 grad_dF_a @ Sstab @ F.transpose()
                                 + gradF_a @ dSstab @ F.transpose()
@@ -722,13 +828,6 @@ if AVAILABLE:
         def assemble(self, displacement, external_force, need_tangent):
             u = np.ascontiguousarray(displacement, dtype=np.float64)
             f_ext = np.asarray(external_force, dtype=float)
-            if (need_tangent
-                    and self.assembler.stabilization_mode != "none"
-                    and self.material_kind != MATERIAL_PUNCH_NEO_HOOKEAN):
-                # The reference API accepts an additional load, whereas this
-                # backend receives the already combined external load.
-                f_add = f_ext - self.assembler.model_external_force
-                return self.assembler._assemble_reference(u, f_add, True)
             self.u.from_numpy(u)
             self.force.fill(0.0)
             if self.assembler.stabilization_mode == "none" and need_tangent:
@@ -741,11 +840,11 @@ if AVAILABLE:
                 self._assemble_stabilized(
                     channel, self.assembler.stabilization_scale,
                     self.material_kind)
-                if (need_tangent
-                        and self.material_kind == MATERIAL_PUNCH_NEO_HOOKEAN):
+                if need_tangent:
                     self.tangent_data.fill(0.0)
-                    self._assemble_punch_stabilized_tangent_compact(
-                        channel, self.assembler.stabilization_scale)
+                    self._assemble_stabilized_tangent_compact(
+                        channel, self.assembler.stabilization_scale,
+                        self.material_kind)
             f_int = self.force.to_numpy()
             jac = self.jac.to_numpy()
             invalid = np.flatnonzero(~np.isfinite(jac) | (jac <= 0.0))
@@ -758,12 +857,9 @@ if AVAILABLE:
                 if self.assembler.stabilization_mode == "none":
                     self.assembler._tangent_data[...] = self.tangent_data.to_numpy()
                     tangent = self.assembler._tangent_bsr
-                elif self.material_kind == MATERIAL_PUNCH_NEO_HOOKEAN:
+                else:
                     self.assembler._tangent_data[...] = self.tangent_data.to_numpy()
                     tangent = self.assembler._tangent_bsr
-                else:
-                    raise RuntimeError(
-                        "unsupported stabilized Taichi tangent reached dispatch")
                 from .updated_lagrangian import SpatialAssemblyResult
                 return SpatialAssemblyResult(
                     residual=f_int - f_ext,
@@ -794,6 +890,3 @@ else:
     class TaichiUpdatedLagrangianBackend:  # pragma: no cover
         def __init__(self, arch, assembler):
             raise ImportError("the Taichi backend requires the 'taichi' package")
-
-
-TaichiPunchBackend = TaichiUpdatedLagrangianBackend

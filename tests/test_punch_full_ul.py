@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 
@@ -55,6 +56,24 @@ class TestPunchSrcFramework(unittest.TestCase):
         f = self.setup.f_unit.reshape(-1, 3)
         np.testing.assert_allclose(
             np.sum(f, axis=0), [0.0, 0.0, -1.0], atol=1.0e-12)
+        nonzero_nodes = np.flatnonzero(np.linalg.norm(f, axis=1) > 0.0)
+        np.testing.assert_array_equal(nonzero_nodes, self.setup.loaded_nodes)
+
+    def test_rkpm_load_application_remains_selectable(self):
+        config = punch.CaseConfig(
+            mesh_path=CASE/"msh"/"punch_tet4_uniform_5.msh",
+            method="NSRKPMDEV",
+            pressure=1.0,
+            external_load_application="rkpm",
+            boundary_enforcement="direct",
+            assembly_backend="python",
+        )
+        setup = punch.build_setup(config)
+        direct_force = self.setup.f_unit.reshape(-1, 3)
+        rkpm_force = setup.f_unit.reshape(-1, 3)
+        np.testing.assert_allclose(
+            np.sum(rkpm_force, axis=0), [0.0, 0.0, -1.0], atol=1.0e-12)
+        self.assertFalse(np.allclose(rkpm_force, direct_force))
 
     def test_boundary_conditions_are_owned_by_typed_model(self):
         names = [bc.node_set for bc in self.setup.model.boundary_conditions]
@@ -169,6 +188,40 @@ class TestPunchSrcFramework(unittest.TestCase):
         self.assertLess(result.history[-1].relative_residual, 1.0e-9)
         self.assertGreater(result.compression_percent, 0.0)
         self.assertGreater(float(np.min(result.J)), 0.0)
+
+    def test_adaptive_load_growth_uses_actual_milestone_increment(self):
+        """A milestone-truncated step must drive the next predictor and step."""
+        config = punch.CaseConfig(
+            mesh_path=CASE/"msh"/"punch_tet4_uniform_5.msh",
+            iteration_method="newton",
+            initial_load_increment=0.6,
+            maximum_load_increment=1.0,
+            target_newton_iterations=4,
+        )
+        setup = type("Setup", (), {
+            "config": config,
+            "model": type("Model", (), {"number_of_nodes": 1})(),
+        })()
+        calls = []
+
+        def fake_solve(_setup, trial_u, _p_ref, λ_start, λ_stop):
+            calls.append((trial_u.copy(), λ_start, λ_stop))
+            iteration = punch.ULNewtonIteration(
+                load_step=0, load_factor=λ_stop, iteration=4,
+                residual_norm=0.0, relative_residual=0.0,
+                increment_norm=0.0, step_length=1.0, minimum_jacobian=1.0)
+            return punch.ULNewtonResult(
+                np.full((1, 3), λ_stop), (iteration,))
+
+        with patch.object(punch, "solve_load_segment", fake_solve):
+            _, _, accepted, rejected = punch.continue_load(
+                setup, 1.0, 0.0, 1.5, output_load_factors=(0.5,))
+
+        self.assertEqual((accepted, rejected), (3, 0))
+        np.testing.assert_allclose(
+            [(start, stop) for _, start, stop in calls],
+            [(0.0, 0.5), (0.5, 1.0), (1.0, 1.5)])
+        np.testing.assert_allclose(calls[1][0], np.full((1, 3), 1.0))
 
     def test_result_writer_uses_compact_fields_and_common_vtk(self):
         n = self.setup.model.number_of_nodes

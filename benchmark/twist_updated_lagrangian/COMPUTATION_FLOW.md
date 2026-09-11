@@ -9,7 +9,7 @@ flowchart TD
     CFG --> SETUP[build_setup]
 
     subgraph PRE[预处理与离散：src]
-        BOX[read_msh → MeshData<br/>校验均匀 Cartesian 节点<br/>推导中心积分点、体积与二阶矩]
+        BOX[read_msh → MeshData<br/>识别 Cartesian / 非结构网格<br/>由坐标或单元拓扑推导节点积分数据]
         MODEL[build_model<br/>ComputationalModel<br/>z_min / z_max DirichletCondition]
         RKPM[RKPM3D.evaluate<br/>积分点与节点上的 phi、grad phi、hess phi]
         MAT[UpdatedLagrangianNeoHookean<br/>mu、kappa]
@@ -33,7 +33,7 @@ flowchart TD
     subgraph NR[单个载荷段的 Newton 迭代]
         RES[Taichi 装配内部力、残量、J 与能量<br/>叠加罚约束残量]
         CONV{相对残量收敛?}
-        TAN[装配一致切线<br/>NIRKPM：Taichi 标准切线<br/>NSRKPM/DEV：Taichi 残量 + src 高阶稳定切线]
+        TAN[装配一致切线<br/>NIRKPM：Taichi 标准切线<br/>NSRKPM/DEV：Taichi 高阶稳定切线]
         REDUCE[K + alpha C^T C<br/>约化自由自由度系统]
         PARDISO[PardisoLinearSystemSolver<br/>求解 K_ff Delta u_f = -R_f]
         LS[Armijo 线搜索<br/>Taichi 试算并要求 J > 0]

@@ -1,6 +1,6 @@
 # NSNI-RKPM-DEV 开发进度与交接记录
 
-> 状态快照：2026-09-08。本文记录当前工作区中已经实现、实测和归档的内容，作为后续开发的接续基线。仓库中未提交或被忽略的结果文件也可能属于有效工作成果，维护前不要批量删除。
+> 状态快照：2026-09-11。本文记录当前工作区中已经实现、实测和归档的内容，作为后续开发的接续基线。仓库中未提交或被忽略的结果文件也可能属于有效工作成果，维护前不要批量删除。本轮结构摘要见 [`ARCHITECTURE_CHANGES_20260911.md`](ARCHITECTURE_CHANGES_20260911.md)。
 
 三维 punch 的 level 16 补算已经完成；历史命令和核验记录仍保留在 [`PUNCH_LEVEL16_HANDOVER.md`](PUNCH_LEVEL16_HANDOVER.md)。当前没有正在运行的正式长时计算。下一项需要人工决定的长任务，是是否重新计算三种 `5×5×30` twist 正式算例，以补齐逐荷载步 VTK 时间序列。
 
@@ -87,7 +87,8 @@ UL 实现没有覆盖或改写 TL 实现。Cook membrane 和三维 punch 均使�
 - [x] 使用 Punch Neo-Hookean 参数 `mu=80.194 MPa`、`kappa=400889.806 MPa`；`UpdatedLagrangianPunchNeoHookean` 已提供总切线和 NSRKPMDEV 稳定化通道的解析三阶导数，仍保持既有材料接口。
 - [x] 完成 `NIRKPM`、`NSRKPM`、`NSRKPMDEV`，level `4/8/12/16`，压力 `80/160/240/320 MPa` 的 48 个原始全模型算例；同一 `(method, level)` 复用 geometry、assembler、boundary 和单位载荷，压力序列保持续算。
 - [x] 组装器在初始化时建立局部自由度映射和 3×3 BSR 块稀疏拓扑；Newton 迭代仅清零并更新块数值。Punch 专用 Numba 内核使用连续数组、积分点并行和分块归并，避免 Python `rows/columns/values` 热路径。
-- [x] `--resume-existing` 只复用完整且通过状态验收的状态；`--replot-existing` 与 `--export-vtk-existing` 可不重新 Newton 求解而重建云图和 VTK。
+- [x] 历史 runner 的 `--resume-existing` 只复用完整且通过状态验收的状态；当前
+  src-only runner 不读取旧 schema，重绘和 VTK 补导出继续由只读后处理脚本完成。
 - [x] Newton 收敛后增加积分点外 `det(F)` 检查和约束切线近零特征值检查；失败状态保留诊断而不进入已接受的续算路径。
 - [x] 位移与压力云图使用变形后的六个外表面；压力定义为 `p=-tr(sigma)/3`，边界节点由最近积分层三线性投影得到。48 个原始算例均可导出由 `src/data_io/vtk.py` 写出的 `displacement_pressure_fields.vtk`。
 
@@ -106,7 +107,7 @@ UL 实现没有覆盖或改写 TL 实现。Cook membrane 和三维 punch 均使�
 
 ### 2.6 Punch NSRKPM/NSRKPMDEV Taichi 切线与装配优化
 
-- [x] `src/assemble/taichi_punch.py` 已实现 Punch Neo-Hookean 的解析 Taichi
+- [x] `src/assemble/taichi_updated_lagrangian.py` 已实现 Punch Neo-Hookean 的解析 Taichi
   稳定化切线；`NSRKPM` 的 `full` 通道和 `NSRKPMDEV` 的 `isochoric` 通道均在
   Taichi 内核中组装，不再调用 Python/Numba 切线作为正常路径。
 - [x] Taichi 后端的局部块位置由稠密 `n×m×m` 映射改为
@@ -125,6 +126,24 @@ UL 实现没有覆盖或改写 TL 实现。Cook membrane 和三维 punch 均使�
 - [ ] 完整状态缓存、设备端归约、CUDA block size 和原子写优化暂未实施；当前
   结论基于 CPU 后端，需在 CUDA 性能剖析证明瓶颈后再决定，避免增加无收益的
   常驻内存或设备分支复杂度。
+
+### 2.7 公共三维网格、统一 Taichi 与 UL F-bar
+
+- [x] 删除 `src/hyperelastic.py`、`src/updated_lagrangian.py` 顶层聚合入口；
+  benchmark 统一从 `materials`、`assemble` 和 `solvers` 功能包导入。
+- [x] 将 `taichi_punch.py` 泛化为 `taichi_updated_lagrangian.py`；Punch 与 twist
+  共用三维标准项及 full/isochoric 解析稳定化切线。
+- [x] `nodal_integration_from_mesh()` 扩展到 tet4/hex8 的
+  vertex--edge--face--cell 重心控制体；特征网格间距使用显式单元边拓扑。
+- [x] 新增 `FBarDomainSet` 和参考体积加权的重叠域投影；UL Cook 增加
+  `NSRKPMDEV_FBAR`，完整线性化体积能并输出 `Jbar`、投影压力与等效压力。
+- [x] 新增 `VolumetricResponse` 材料接口；Punch 材料因不具备可加体积能拆分而
+  明确拒绝 F-bar。
+- [x] 三维 VTU 写出器支持可选真实单元 connectivity；无 connectivity 时继续
+  输出 `VTK_VERTEX` 点云，保持历史兼容。
+- [x] 新增直接节点矢量载荷入口，供明确约束系数的 punch 压力离散使用。
+- [x] 新增 F-bar、三维控制体、真实 VTU topology、统一 Taichi 材料分派与算例
+  数据流测试。
 
 ## 3. 已归档的三维 punch 结果
 
@@ -200,6 +219,9 @@ for f in tests/test_*.py; do
 done
 ```
 
+2026-09-11 在 F-bar、统一 Taichi、三维节点积分和 VTU topology 更新后，按上述
+逐文件独立进程方式执行 `tests/test_*.py`，共 24 个模块、210 项测试全部通过。
+
 ## 5. 已完成的维护改进
 
 - [x] TL 与 UL 源码和算例目录分离，防止公式或结果相互污染。
@@ -216,6 +238,8 @@ done
 - [x] 二维小变形 `NSRKPMDEV_PPS` 已与原 `NSRKPMDEV` 分名，避免把压力投影
   结果误记为偏量 Taylor 稳定化结果。
 - [x] 顶层维护文档已同步当前目录命名和算例交接状态。
+- [x] 2026-09-11 同步 F-bar、统一 Taichi、三维节点积分、VTU connectivity 和
+  功能包公共导入边界；新增架构变更清单。
 - [x] 完成历史二维基础设施的第二阶段迁移：边界自由度编排迁至
   `src/preprocessing/boundaries.py`，两跳/三跳 Jacobian 稀疏模式迁至
   `src/solvers/legacy_2d.py`，历史文本结果导出迁至
@@ -290,7 +314,7 @@ done
 4. 压力符号统一为压缩为正的 `p=-tr(sigma)/3`；改变定义时必须同步 TXT、PNG、VTK 和文档。
 5. 三维 VTK 保持参考坐标作为 `POINTS`，位移作为矢量字段；在 ParaView 中通过 `Warp By Vector` 得到变形构形。
 6. 新结果不得覆盖已验证基准目录；使用带日期或材料/边界后缀的新输出目录。
-7. 重算前优先使用 `--resume-existing`；重绘和 VTK 导出不得触发非线性重算。
+7. 当前 runner 不自动读取旧 schema；重绘和 VTK 导出不得触发非线性重算。
 8. 每次交付至少记录运行命令、材料参数、边界方式、网格、最终残差、最小 `J` 和测试结果。
 9. twist 动画必须来自 `load_step_fields.npz` 中的已收敛场；旧结果缺失中间状态时只能重算，不能缩放最终场替代。
 

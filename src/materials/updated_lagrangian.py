@@ -67,6 +67,15 @@ class SpatialMaterialResponse:
         return self.cauchy_iso+self.cauchy_vol
 
 
+@dataclass(frozen=True)
+class VolumetricResponse:
+    """Scalar volume energy and its first two derivatives with respect to J."""
+
+    energy: float
+    pressure: float
+    tangent: float
+
+
 class UpdatedLagrangianNeoHookean:
     r"""Decoupled Neo-Hookean model used only by the spatial formulation.
 
@@ -98,6 +107,17 @@ class UpdatedLagrangianNeoHookean:
             raise ValueError(
                 f"F gradient must have positive det_C; J={J}")
         return self._evaluate_from_c_and_j(F.T @ F, J, F)
+
+    def volumetric_response(self, J: float) -> VolumetricResponse:
+        r"""Evaluate ``U(J)``, ``dU/dJ`` and ``d2U/dJ2`` for F-bar."""
+        if not np.isfinite(J) or J <= 0.0:
+            raise ValueError("J must be positive and finite")
+        κ = self.bulk_modulus
+        return VolumetricResponse(
+            energy=float(0.5*κ*(0.5*(J*J-1.0)-np.log(J))),
+            pressure=float(0.5*κ*(J-1.0/J)),
+            tangent=float(0.5*κ*(1.0+1.0/(J*J))),
+        )
 
     def _evaluate_from_c_and_j(
             self, C: np.ndarray, J: float,
@@ -251,6 +271,11 @@ class UpdatedLagrangianPunchNeoHookean(UpdatedLagrangianNeoHookean):
         super().__init__(μ, κ)
         # lambda = κ - 2*μ/3 (consistency with κ = lambda + 2*μ/3).
         self.lame_lambda = self.bulk_modulus-2.0*self.shear_modulus/3.0
+
+    def volumetric_response(self, J: float) -> VolumetricResponse:
+        """Reject F-bar because this material's ``iso`` fields are diagnostic."""
+        raise NotImplementedError(
+            "F-bar requires an additive isochoric/volumetric material split")
 
     def _evaluate_from_c_and_j(
             self, C: np.ndarray, J: float,

@@ -6,6 +6,7 @@ import numpy as np
 
 from assemble.elasticity import (
     LinearElasticRKPMAssembler,
+    assemble_direct_vector_load,
     assemble_rkpm_elasticity,
     assemble_vector_load,
     strain_displacement_matrices,
@@ -93,6 +94,15 @@ class ElasticAssemblyTests(unittest.TestCase):
             np.array([[0.0, 5.0]]),
         )
         np.testing.assert_allclose(force, [0.0, 6.0, 0.0, 9.0])
+
+    def test_direct_vector_load_bypasses_shape_functions(self):
+        force = assemble_direct_vector_load(
+            3, 2,
+            np.array([2.0, 0.0, 4.0]),
+            np.array([[1.0, -3.0], [8.0, 9.0], [-2.0, 0.5]]),
+            np.array([0, 2]),
+        )
+        np.testing.assert_allclose(force, [2.0, -6.0, 0.0, 0.0, -8.0, 2.0])
 
 
 class PoissonAssemblyTests(unittest.TestCase):

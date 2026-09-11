@@ -33,6 +33,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.cm import ScalarMappable
 from matplotlib.colors import Normalize
+from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 import numpy as np
 from scipy.interpolate import RegularGridInterpolator
 
@@ -50,7 +51,12 @@ from export_twist_vtk_series import export_vtk_series, save_load_step_fields
 from integration import NodalIntegrationData
 from materials import UpdatedLagrangianNeoHookean
 from postprocessing import recover_field
-from preprocessing import MeshData, build_model
+from preprocessing import (
+    MeshData,
+    build_model,
+    mesh_characteristic_spacing,
+    nodal_integration_from_mesh,
+)
 from preprocessing.readers import read_msh
 from solvers import (
     NonlinearConstraintHandler,
@@ -75,7 +81,7 @@ METHOD_MODES = {
     "NSRKPMDEV": ("isochoric", 1.0),
 }
 
-MESH_FILES = (CASE_ROOT / "msh" / "twist_tet4_uniform_5x5x30.msh",)
+MESH_FILES = (CASE_ROOT / "msh" / "twist_tet4_nonuniform_5x5x30.msh",)
 HORIZON_FACTOR = 2.5
 STABILIZATION_SCALE = 1.0
 PENALTY_FACTOR = 100.0
@@ -89,6 +95,7 @@ MAXIMUM_LOAD_INCREMENT = 0.025
 MINIMUM_LOAD_INCREMENT = 1.0e-7
 MAX_ITERATIONS = 40
 RESIDUAL_TOLERANCE = 1.0e-8
+LINEAR_RESIDUAL_TOLERANCE = 1.0e-8
 LINE_SEARCH_REDUCTION = 0.5
 MINIMUM_STEP_LENGTH = 1.0e-7
 ARMIJO_COEFFICIENT = 1.0e-4
@@ -163,20 +170,31 @@ class CaseConfig:
 
 @dataclass(frozen=True)
 class TwistDiscretization:
-    """Gmsh geometry and Cartesian nodal integration for the twist bar."""
+    """Gmsh geometry and nodal integration for the twist bar."""
 
     geometry: MeshData
     integration_points: np.ndarray
     integration: NodalIntegrationData
     particle_weights: np.ndarray
     spacing: np.ndarray
-    axes: tuple[np.ndarray, np.ndarray, np.ndarray]
-    integration_axes: tuple[np.ndarray, np.ndarray, np.ndarray]
-    grid_indices: np.ndarray
+    axes: tuple[np.ndarray, np.ndarray, np.ndarray] | None
+    integration_axes: tuple[np.ndarray, np.ndarray, np.ndarray] | None
+    grid_indices: np.ndarray | None
 
     @property
-    def grid_shape(self) -> tuple[int, int, int]:
-        return tuple(len(axis) for axis in self.axes)
+    def grid_shape(self) -> tuple[int, int, int] | None:
+        return (None if self.axes is None else
+                tuple(len(axis) for axis in self.axes))
+
+    @property
+    def is_structured(self) -> bool:
+        return self.grid_shape is not None
+
+    @property
+    def resolution_label(self) -> str:
+        if self.grid_shape is None:
+            return f"unstructured-{len(self.geometry.points)}nodes"
+        return "x".join(map(str, self.grid_shape))
 
 
 @dataclass(frozen=True)
@@ -224,74 +242,105 @@ class CaseResult:
 
 
 def import_mesh(mesh_path: Path) -> TwistDiscretization:
-    """Read a Cartesian Gmsh mesh and derive centered nodal cells."""
-    geometry = read_msh(mesh_path, dimension=3)
-    X = geometry.points
-    axes = tuple(np.unique(X[:, axis]) for axis in range(3))
+    """Read a Cartesian or unstructured Gmsh mesh and derive nodal cells.
+
+    Cartesian meshes retain their clipped box cells. For unstructured tet4 or
+    hex8 meshes, a barycentric median-dual control volume is assembled around
+    every node directly from the element topology.
+    """
+    source = read_msh(mesh_path, dimension=3)
+    # Gmsh may emit the same transfinite coordinate with tiny round-off
+    # differences on opposite faces. Use one canonical array consistently.
+    X = np.round(source.points, decimals=12)
+    axes = tuple(np.unique(np.round(X[:, axis], decimals=12)) for axis in range(3))
     differences = tuple(np.diff(axis) for axis in axes)
-    if (np.prod([len(axis) for axis in axes]) != len(X)
-            or any(len(delta) == 0 for delta in differences)
-            or any(not np.allclose(delta, delta[0]) for delta in differences)):
-        raise ValueError(
-            "twist mesh nodes must form a complete uniform Cartesian grid")
-    if not (np.allclose([axis[0] for axis in axes], LOWER)
-            and np.allclose([axis[-1] for axis in axes], UPPER)):
+    is_structured = (
+        np.prod([len(axis) for axis in axes]) == len(X)
+        and all(len(delta) > 0 and np.all(delta > 0.0)
+                for delta in differences)
+    )
+    if not (np.allclose(np.min(X, axis=0), LOWER)
+            and np.allclose(np.max(X, axis=0), UPPER)):
         raise ValueError("twist mesh must cover the configured bar domain")
 
-    spacing = np.array([delta[0] for delta in differences])
-    grid_indices = np.column_stack([
-        np.searchsorted(axis, X[:, component])
-        for component, axis in enumerate(axes)
-    ])
-    flat_indices = np.ravel_multi_index(grid_indices.T, tuple(map(len, axes)))
-    if np.unique(flat_indices).size != len(X):
-        raise ValueError("twist mesh contains duplicate Cartesian grid nodes")
-
-    cell_edges = tuple(np.concatenate((
-        axis[:1], 0.5 * (axis[:-1] + axis[1:]), axis[-1:],
-    )) for axis in axes)
-    integration_axes = tuple(
-        0.5 * (edges[:-1] + edges[1:]) for edges in cell_edges)
-    cell_widths = tuple(np.diff(edges) for edges in cell_edges)
-    widths = np.column_stack([
-        cell_widths[component][grid_indices[:, component]]
-        for component in range(3)
-    ])
-    integration_points = np.column_stack([
-        integration_axes[component][grid_indices[:, component]]
-        for component in range(3)
-    ])
-    second_moments = np.zeros((len(X), 3, 3))
-    for component in range(3):
-        second_moments[:, component, component] = widths[:, component] ** 2 / 12.0
-    integration = NodalIntegrationData(
-        indices=np.arange(len(X)),
-        volumes=np.prod(widths, axis=1),
-        first_moments=np.zeros_like(X),
-        second_moments=second_moments,
-    )
+    geometry = MeshData(
+        points=X, cells=source.cells,
+        point_sets=source.point_sets, cell_sets=source.cell_sets)
+    grid_indices = None
+    integration_axes = None
+    if is_structured:
+        spacing = np.array([np.max(delta) for delta in differences])
+        grid_indices = np.column_stack([
+            np.searchsorted(axis, X[:, component])
+            for component, axis in enumerate(axes)
+        ])
+        flat_indices = np.ravel_multi_index(
+            grid_indices.T, tuple(map(len, axes)))
+        if np.unique(flat_indices).size != len(X):
+            raise ValueError("twist mesh contains duplicate Cartesian grid nodes")
+        cell_edges = tuple(np.concatenate((
+            axis[:1], 0.5*(axis[:-1]+axis[1:]), axis[-1:],
+        )) for axis in axes)
+        integration_axes = tuple(
+            0.5*(edges[:-1]+edges[1:]) for edges in cell_edges)
+        cell_widths = tuple(np.diff(edges) for edges in cell_edges)
+        widths = np.column_stack([
+            cell_widths[component][grid_indices[:, component]]
+            for component in range(3)
+        ])
+        integration_points = np.column_stack([
+            integration_axes[component][grid_indices[:, component]]
+            for component in range(3)
+        ])
+        second_moments = np.zeros((len(X), 3, 3))
+        for component in range(3):
+            second_moments[:, component, component] = (
+                widths[:, component]**2/12.0)
+        integration = NodalIntegrationData(
+            indices=np.arange(len(X)), volumes=np.prod(widths, axis=1),
+            first_moments=np.zeros_like(X),
+            second_moments=second_moments)
+    else:
+        node_centered = nodal_integration_from_mesh(geometry)
+        offsets = node_centered.first_moments
+        integration_points = X+offsets
+        centered_second = (
+            node_centered.second_moments
+            - np.einsum("ni,nj->nij", offsets, offsets)
+        )
+        centered_second = 0.5*(
+            centered_second+centered_second.swapaxes(1, 2))
+        integration = NodalIntegrationData(
+            indices=node_centered.indices,
+            volumes=node_centered.volumes,
+            first_moments=np.zeros_like(X),
+            second_moments=centered_second)
+        characteristic = mesh_characteristic_spacing(geometry)
+        spacing = np.full(3, characteristic)
+        axes = None
 
     point_sets = dict(geometry.point_sets)
     boundary_sets = {}
+    tolerance = 1.0e-10*float(np.max(UPPER-LOWER))
     for component, name in enumerate("xyz"):
         boundary_sets[f"{name}_min"] = np.flatnonzero(
-            grid_indices[:, component] == 0)
+            np.abs(X[:, component]-LOWER[component]) <= tolerance)
         boundary_sets[f"{name}_max"] = np.flatnonzero(
-            grid_indices[:, component] == len(axes[component]) - 1)
+            np.abs(X[:, component]-UPPER[component]) <= tolerance)
     point_sets.update(boundary_sets)
     point_sets["boundary"] = np.unique(
         np.concatenate(tuple(boundary_sets.values())))
     geometry = MeshData(
         points=X,
-        cells=geometry.cells,
+        cells=source.cells,
         point_sets=point_sets,
-        cell_sets=geometry.cell_sets,
+        cell_sets=source.cell_sets,
     )
     return TwistDiscretization(
         geometry=geometry,
         integration_points=integration_points,
         integration=integration,
-        particle_weights=np.full(len(X), float(np.prod(spacing))),
+        particle_weights=integration.volumes.copy(),
         spacing=spacing,
         axes=axes,
         integration_axes=integration_axes,
@@ -422,7 +471,8 @@ def build_newton_options(config: CaseConfig) -> ULNewtonOptions:
 
 def build_linear_solver() -> PardisoLinearSystemSolver:
     """Create the mandatory sparse direct solver for the benchmark."""
-    return PardisoLinearSystemSolver()
+    return PardisoLinearSystemSolver(
+        residual_tolerance=LINEAR_RESIDUAL_TOLERANCE)
 
 
 def format_newton_residual(
@@ -584,12 +634,19 @@ def run_case(config: CaseConfig, setup: TwistSetup | None = None) -> CaseResult:
 
 
 def project_ip_field(setup: TwistSetup, values: np.ndarray) -> np.ndarray:
-    """Project a structured integration field to nodes by clipped interpolation."""
+    """Project an integration field to the corresponding mesh nodes."""
     values = np.asarray(values, dtype=float)
     shape = setup.discretization.grid_shape
+    if shape is None:
+        if values.shape[0] != setup.model.number_of_nodes:
+            raise ValueError("unstructured integration field must align with nodes")
+        return values.copy()
     grid = np.empty(shape + values.shape[1:])
-    grid[tuple(setup.discretization.grid_indices.T)] = values
+    grid_indices = setup.discretization.grid_indices
     axes = setup.discretization.integration_axes
+    if grid_indices is None or axes is None:
+        raise RuntimeError("structured mesh metadata is incomplete")
+    grid[tuple(grid_indices.T)] = values
     interpolator = RegularGridInterpolator(axes, grid, bounds_error=True)
     points = setup.model.nodes.copy()
     for component, axis in enumerate(axes):
@@ -655,18 +712,13 @@ def write_history(path: Path, history: tuple[ULNewtonIteration, ...]) -> None:
 def plot_surface_cloud(
         coordinates: np.ndarray,
         values: np.ndarray,
-        shape: tuple[int, int, int],
-        grid_indices: np.ndarray,
+        shape: tuple[int, int, int] | None,
+        grid_indices: np.ndarray | None,
         label: str,
         path: Path,
         cmap: str,
+        cells: tuple[object, ...] = (),
         ) -> None:
-    coordinate_grid = np.empty(shape + (3,))
-    value_grid = np.empty(shape)
-    coordinate_grid[tuple(grid_indices.T)] = np.asarray(coordinates)
-    value_grid[tuple(grid_indices.T)] = np.asarray(values)
-    coordinates = coordinate_grid
-    values = value_grid
     lower = float(np.min(values))
     upper = float(np.max(values))
     if np.isclose(lower, upper):
@@ -676,19 +728,67 @@ def plot_surface_cloud(
     color_map = plt.get_cmap(cmap)
     figure = plt.figure(figsize=(8.2, 5.4), constrained_layout=True)
     axis = figure.add_subplot(111, projection="3d")
-    faces = (
-        (coordinates[0], values[0]),
-        (coordinates[-1], values[-1]),
-        (coordinates[:, 0], values[:, 0]),
-        (coordinates[:, -1], values[:, -1]),
-        (coordinates[:, :, 0], values[:, :, 0]),
-        (coordinates[:, :, -1], values[:, :, -1]),
-    )
-    for points, face_values in faces:
-        axis.plot_surface(
-            points[..., 0], points[..., 1], points[..., 2],
-            facecolors=color_map(norm(face_values)), linewidth=0.0,
-            antialiased=True, shade=False)
+    if shape is not None:
+        if grid_indices is None:
+            raise RuntimeError("structured grid indices are missing")
+        coordinate_grid = np.empty(shape + (3,))
+        value_grid = np.empty(shape)
+        coordinate_grid[tuple(grid_indices.T)] = np.asarray(coordinates)
+        value_grid[tuple(grid_indices.T)] = np.asarray(values)
+        faces = (
+            (coordinate_grid[0], value_grid[0]),
+            (coordinate_grid[-1], value_grid[-1]),
+            (coordinate_grid[:, 0], value_grid[:, 0]),
+            (coordinate_grid[:, -1], value_grid[:, -1]),
+            (coordinate_grid[:, :, 0], value_grid[:, :, 0]),
+            (coordinate_grid[:, :, -1], value_grid[:, :, -1]),
+        )
+        for points, face_values in faces:
+            axis.plot_surface(
+                points[..., 0], points[..., 1], points[..., 2],
+                facecolors=color_map(norm(face_values)), linewidth=0.0,
+                antialiased=True, shade=False)
+    else:
+        face_templates = {
+            "tetra": ((0, 1, 2), (0, 3, 1), (1, 3, 2), (2, 3, 0)),
+            "hexahedron": (
+                (0, 1, 2, 3), (4, 7, 6, 5),
+                (0, 4, 5, 1), (1, 5, 6, 2),
+                (2, 6, 7, 3), (3, 7, 4, 0),
+            ),
+        }
+        face_counts: dict[tuple[int, ...], tuple[int, np.ndarray]] = {}
+        for block in cells:
+            templates = face_templates.get(block.cell_type)
+            if templates is None:
+                continue
+            for connectivity in block.connectivity:
+                for template in templates:
+                    face = np.asarray(connectivity[list(template)], dtype=int)
+                    key = tuple(sorted(int(node) for node in face))
+                    count, _ = face_counts.get(key, (0, face))
+                    face_counts[key] = (count+1, face)
+        triangles = []
+        for count, face in face_counts.values():
+            if count != 1:
+                continue
+            if len(face) == 3:
+                triangles.append(face)
+            else:
+                triangles.extend((face[[0, 1, 2]], face[[0, 2, 3]]))
+        if not triangles:
+            raise ValueError("mesh has no supported exterior surface faces")
+        triangles = np.asarray(triangles, dtype=int)
+        face_values = np.mean(np.asarray(values)[triangles], axis=1)
+        collection = Poly3DCollection(
+            np.asarray(coordinates)[triangles],
+            facecolors=color_map(norm(face_values)),
+            linewidths=0.0, antialiased=True)
+        axis.add_collection3d(collection)
+        coordinate_array = np.asarray(coordinates)
+        axis.auto_scale_xyz(
+            coordinate_array[:, 0], coordinate_array[:, 1],
+            coordinate_array[:, 2])
     axis.set_box_aspect((1, 1, 6), zoom=1.0)
     axis.view_init(elev=18.0, azim=34.0)
     axis.set_axis_off()
@@ -704,9 +804,9 @@ def save_case_result(result: CaseResult, output_root: Path | None = None) -> Pat
     config = result.config
     root = config.output_root if output_root is None else Path(output_root)
     angle_degrees = np.degrees(config.twist_radians)
-    nx, ny, nz = result.setup.discretization.grid_shape
     folder = root / (
-        f"{config.method}-UL-{config.mesh_path.stem}-{nx}x{ny}x{nz}-"
+        f"{config.method}-UL-{config.mesh_path.stem}-"
+        f"{result.setup.discretization.resolution_label}-"
         f"{angle_degrees:g}deg-penalty"
     )
     folder.mkdir(parents=True, exist_ok=True)
@@ -734,6 +834,7 @@ def save_case_result(result: CaseResult, output_root: Path | None = None) -> Pat
         pressure_node,
         stress_node,
         f"square bar finite torsion: {folder.name}",
+        cells=result.setup.discretization.geometry.cells,
     )
     validate_vtu(vtk)
 
@@ -765,6 +866,7 @@ def save_case_result(result: CaseResult, output_root: Path | None = None) -> Pat
         np.asarray(displacements),
         np.asarray(pressures),
         np.asarray(stresses),
+        cells=result.setup.discretization.geometry.cells,
     )
     with (folder / "torque_twist_history.csv").open(
             "w", newline="", encoding="utf-8-sig") as stream:
@@ -782,11 +884,13 @@ def save_case_result(result: CaseResult, output_root: Path | None = None) -> Pat
     plot_surface_cloud(
         current, result.u_node[:, 2], result.setup.discretization.grid_shape,
         result.setup.discretization.grid_indices,
-        "$u_z$ [mm]", folder / "axial_displacement_cloud.png", "viridis")
+        "$u_z$ [mm]", folder / "axial_displacement_cloud.png", "viridis",
+        cells=result.setup.discretization.geometry.cells)
     plot_surface_cloud(
         current, pressure_node, result.setup.discretization.grid_shape,
         result.setup.discretization.grid_indices,
-        "pressure [MPa]", folder / "pressure_cloud.png", "coolwarm")
+        "pressure [MPa]", folder / "pressure_cloud.png", "coolwarm",
+        cells=result.setup.discretization.geometry.cells)
 
     torque = reaction_torque(result.setup, result.u, 1.0, result.u_node)
     top = result.setup.model.node_sets["z_max"]
@@ -805,7 +909,10 @@ def save_case_result(result: CaseResult, output_root: Path | None = None) -> Pat
         "linear_solver": "PardisoLinearSystemSolver",
         "assembly_backend": result.setup.assembler.assembly_backend_used,
         "mesh": str(config.mesh_path),
-        "grid_nx_ny_nz": list(result.setup.discretization.grid_shape),
+        "mesh_layout": ("structured" if result.setup.discretization.is_structured
+                        else "unstructured"),
+        "grid_nx_ny_nz": (None if result.setup.discretization.grid_shape is None
+                           else list(result.setup.discretization.grid_shape)),
         "nodes": result.setup.model.number_of_nodes,
         "dofs": result.setup.assembler.num_dofs,
         "length_mm": 6.0,
@@ -917,10 +1024,9 @@ def main() -> None:
         f"(method={config.method}, mesh={config.mesh_path.name}, "
         f"assembly={config.assembly_backend}, linear_solver=Pardiso)")
     setup = build_setup(config)
-    nx, ny, nz = setup.discretization.grid_shape
     terminal_log(
         f"setup ready: nodes={setup.model.number_of_nodes}, "
-        f"grid={nx}x{ny}x{nz}, "
+        f"mesh={setup.discretization.resolution_label}, "
         f"dofs={setup.assembler.num_dofs}, "
         f"backend={setup.assembler.assembly_backend_used}")
     result = run_case(config, setup)

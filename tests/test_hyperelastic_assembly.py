@@ -8,10 +8,11 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"src"))
 
-from hyperelastic import NeoHookean, TotalLagrangianRKPMAssembler  # noqa: E402
+from assemble import TotalLagrangianRKPMAssembler  # noqa: E402
 from approximation.meshfree.geometry import RkpmApproximationData  # noqa: E402
 from core import ComputationalModel  # noqa: E402
 from integration import NodalIntegrationData  # noqa: E402
+from materials import NeoHookean  # noqa: E402
 
 
 def synthetic_plane_strain_assembler(

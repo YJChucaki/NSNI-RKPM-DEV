@@ -1,8 +1,8 @@
 # Twist mesh inputs
 
-`generate_mesh/generate_twist_grid.py` writes dependency-free ASCII Gmsh 2.2
-meshes for the domain `[-0.5,0.5] x [-0.5,0.5] x [0,6]` mm. The filename
-convention is `twist_{mesh_type}_uniform_{nx}x{ny}x{nz}.msh`.
+`generate_mesh/generate_twist_grid.py` uses the Gmsh Python API to write ASCII
+Gmsh 2.2 meshes for the domain `[-0.5,0.5] x [-0.5,0.5] x [0,6]` mm. The filename
+convention is `twist_{mesh_type}_{mesh_distribution}_{nx}x{ny}x{nz}.msh`.
 
 Generate the reference and test meshes with:
 
@@ -11,8 +11,18 @@ venv/bin/python benchmark/twist_updated_lagrangian/generate_mesh/generate_twist_
   --nodes 5x5x30 --mesh-type tet4
 venv/bin/python benchmark/twist_updated_lagrangian/generate_mesh/generate_twist_grid.py \
   --nodes 3x3x5 --mesh-type tet4
+venv/bin/python benchmark/twist_updated_lagrangian/generate_mesh/generate_twist_grid.py \
+  --nodes 5x5x30 --mesh-type tet4 --mesh-distribution nonuniform
 ```
 
 `main/run_twist.py` reads the selected file directly with `read_msh`. The
-current RKPM nodal integration requires the mesh nodes to form a complete,
-uniform Cartesian grid; stored volume cells may be `tet4` or `hex8`.
+uniform mode creates a Cartesian Transfinite tet4/hex8 mesh with exactly the
+requested node counts. The nonuniform mode applies no Transfinite constraints;
+`--nodes` controls its target edge resolution, so Gmsh chooses the actual node
+count. Nonuniform generation currently supports tet4 because unconstrained
+Gmsh volume meshing does not guarantee an all-hex8 mesh.
+
+The importer constructs barycentric median-dual control volumes directly from
+unstructured tet4/hex8 topology and uses their volumes as particle weights.
+The solver-side ASCII reader remains dependency-free; only mesh generation
+requires the optional `gmsh` package.

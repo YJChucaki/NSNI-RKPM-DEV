@@ -1,6 +1,6 @@
 # NSNI-RKPM-DEV 程序功能与运行维护指南
 
-> 更新日期：2026-08-31。本文面向程序使用者和后续维护者，列出当前可用功能、推荐命令、结果字段、ParaView 操作、测试方法和常见故障处理。
+> 更新日期：2026-09-11。本文面向程序使用者和后续维护者，列出当前可用功能、推荐命令、结果字段、ParaView 操作、测试方法和常见故障处理。
 
 ## 1. 项目功能概览
 
@@ -12,9 +12,10 @@ NSNI-RKPM-DEV 用于实现和比较下列再生核粒子法（RKPM）离散：
 | `NSRKPM` | 是 | 有 | 无 | 完整体积 + 偏量 |
 | `NSRKPMDEV` | 是 | 有 | 无 | 仅偏量/等容 |
 | `NSRKPMDEV_PPS` | 是 | 有 | 有 | 偏量 Taylor + 压力波动 |
+| `NSRKPMDEV_FBAR` | 是 | 有 | F-bar `J` 投影 | 偏量 Taylor + 非局部体积能 |
 
-`NSRKPMDEV_PPS` 当前只用于二维线弹性小变形；有限变形和三维方法仍使用前三种
-名称及原有公式，不应仅凭名称把 PPS 参数传入 TL/UL 求解器。
+`NSRKPMDEV_PPS` 只用于二维线弹性小变形；`NSRKPMDEV_FBAR` 只用于具有可加
+体积能的 UL Cook membrane。两者的投影对象、残量和切线不同，不应共享参数。
 
 结果职责已分层：`src/postprocessing/fields.py` 和 `metrics.py` 只提供公共场恢复、
 位移模、压力、L2/RMS 与收敛率统计；历史二维 TXT 写出使用
@@ -26,11 +27,13 @@ NSNI-RKPM-DEV 用于实现和比较下列再生核粒子法（RKPM）离散：
 - 二维、三维小变形线弹性；
 - 二维和三维有限变形超弹性；
 - Total Lagrangian 与 Updated Lagrangian 两套独立公式；
+- UL Cook membrane 的重叠域 F-bar 体积投影；
 - 普通与近不可压缩材料；
 - 直接和罚边界条件；
 - 分步 Newton、自适应载荷、线搜索、续算和残差记录；
-- TXT、CSV、JSON、Markdown、PNG、PDF 和 VTK 输出；
-- 三维算例的方法/网格进程级并行。
+- TXT、NPZ、CSV、JSON、Markdown、PNG、PDF 和 VTK/VTU 输出；
+- 三维 tet/hex 网格节点控制体及带真实 connectivity 的 VTU 输出；
+- 三维 UL 局部装配的 Numba/Taichi CPU/CUDA 后端选择。
 
 ## 2. 运行环境
 
@@ -157,69 +160,40 @@ venv/bin/python benchmark/cook_membrane_hyperelastic/run_cook_membrane.py \
 
 ## 5. Updated-Lagrangian Cook membrane
 
-### 5.1 默认小算例
+### 5.1 活动入口与方法
 
 ```bash
-venv/bin/python benchmark/cook_membrane_updated_lagrangian/run_cook_membrane_ul.py
+venv/bin/python benchmark/cook_membrane_updated_lagrangian/main/run_cook_membrane.py
 ```
 
-默认运行 `4×4`、NSRKPMDEV、罚边界的 UL Cook 算例。
+根目录 `run_cook_membrane_ul.py` 仅为兼容启动器。活动入口顶部的
+`CASE DEFINITION` 集中配置网格、材料、边界、固定 `LOAD_STEPS`、RKPM 阶次和
+方法。当前方法为 `NIRKPM`、`NSRKPM`、`NSRKPMDEV` 和
+`NSRKPMDEV_FBAR`；后者使用重叠 dilatational-domain F-bar。
 
-### 5.2 三种方法与直接边界
+### 5.2 固定载荷步与 F-bar 对比
 
-直接边界下分别运行三种方法：
+Cook runner 使用 `Δλ=1/LOAD_STEPS` 的固定载荷增量，每步内部保留 Newton 与
+Armijo 线搜索。某组参数不收敛时应增大 `LOAD_STEPS` 后重新运行，不会隐式自适应
+缩步。局部 NSRKPMDEV 与 F-bar 对比使用：
 
 ```bash
-venv/bin/python benchmark/cook_membrane_updated_lagrangian/run_cook_membrane_ul.py \
-  --resolutions 4,8,12,16 --method NIRKPM \
-  --boundary-enforcement direct
-
-venv/bin/python benchmark/cook_membrane_updated_lagrangian/run_cook_membrane_ul.py \
-  --resolutions 4,8,12,16 --method NSRKPM \
-  --boundary-enforcement direct
-
-venv/bin/python benchmark/cook_membrane_updated_lagrangian/run_cook_membrane_ul.py \
-  --resolutions 4,8,12,16 --method NSRKPMDEV \
-  --boundary-enforcement direct
+venv/bin/python benchmark/cook_membrane_updated_lagrangian/compare_fbar.py
+venv/bin/python benchmark/cook_membrane_updated_lagrangian/run_fbar_convergence.py
 ```
 
-程序在终端逐项打印每个载荷步和 Newton 迭代的残差。完成后生成三方法直接边界对比：
-
-```bash
-venv/bin/python \
-  benchmark/cook_membrane_updated_lagrangian/collect_direct_method_comparison.py
-```
-
-### 5.3 指定 Poisson 比
-
-保持剪切模量不变，使用 `nu=0.3`：
-
-```bash
-venv/bin/python benchmark/cook_membrane_updated_lagrangian/run_cook_membrane_ul.py \
-  --resolutions 4,8,12 --method NSRKPMDEV \
-  --poisson-ratio 0.3 --boundary-enforcement direct
-```
-
-程序会由 `mu` 和 `nu` 换算体积模量，并在目录名中加入材料后缀，避免覆盖近不可压缩基准。
-
-### 5.4 关键求解参数
+### 5.3 关键求解参数
 
 | 参数 | 作用 |
 | --- | --- |
-| `--load-steps` | 名义载荷步数 |
-| `--initial-load-increment` | 覆盖默认初始载荷增量 |
-| `--load-increment-growth` | 成功后增量放大倍数 |
-| `--maximum-load-increment` | 最大载荷增量 |
-| `--minimum-load-increment` | 失败二分的停止下限 |
-| `--max-iterations` | 单个载荷步最大 Newton 次数 |
-| `--residual-tolerance` | 相对残差容限 |
-| `--line-search-reduction` | Armijo 失败后线搜索步长缩减因子 |
-| `--minimum-step-length` | 线搜索允许的最小步长 |
-| `--armijo-coefficient` | Armijo 充分下降系数 |
-| `--higher-tangent-step` | 稳定化材料高阶导数差分步长 |
-| `--output-root` | 独立输出根目录 |
-
-近不可压缩材料默认初始增量为 `min(1/load_steps, 0.05*mu/kappa)`，用于跨过零位移附近的强非线性区。不要为了加速而盲目增大该参数；应同时检查拒绝步、最终残差和最小 `J`。
+| `LOAD_STEPS` | 固定载荷步数 |
+| `MAX_ITERATIONS` | 每步最大 Newton 迭代数 |
+| `RESIDUAL_TOLERANCE` | 自由自由度相对残差容限 |
+| `FBAR_DILATATIONAL_RING` | F-bar 拓扑邻接层数 |
+| `BASIS_ORDER` / `HORIZON_FACTOR` | RKPM 基阶次与支持域尺度 |
+| `LINE_SEARCH_REDUCTION` / `MINIMUM_STEP_LENGTH` | Armijo 回退控制 |
+| `HIGHER_TANGENT_STEP` | 参考材料高阶导数差分步长 |
+| `OUTPUT_ROOT` | 独立输出根目录 |
 
 ## 6. Updated-Lagrangian 三维 punch
 
@@ -236,7 +210,7 @@ venv/bin/python benchmark/cook_membrane_updated_lagrangian/run_cook_membrane_ul.
 ### 6.2 三方法多荷载计算
 
 规范入口是 `main/run_punch.py`。请直接修改该脚本顶部 `CASE DEFINITION` 中的
-`METHODS`、`GRID_LEVELS`、`PRESSURES` 及求解参数；同一 `(method, grid_level)` 的
+`MESH_FILES`、`METHODS`、`PRESSURES` 及求解参数；同一 `(method, mesh)` 的
 多个压力会按升序连续续算，并复用 geometry、assembler、boundary 和单位载荷：
 
 ```bash
@@ -247,7 +221,11 @@ venv/bin/python benchmark/punch_updated_lagrangian_full/main/run_punch.py
 
 三维 punch 组装器在初始化时预建局部自由度映射和 3×3 BSR 稀疏矩阵拓扑；后续 Newton 迭代只更新连续 BSR 数值块。对 Punch Neo-Hookean，解析 `dD/dE` 已替换稳定化切线中的差分三阶导数，外部调用接口仍保留 `tangent_derivative(F, channel, relative_step)`。
 
-Numba 后端将支持域、梯度、Hessian 打包为连续数组，并行计算积分点响应和局部切线；每个 chunk 先写线程私有缓冲，再归并到残量和 BSR 数值。顶部 `ASSEMBLY_CHUNK_SIZE` 控制单个并行工作缓冲的积分点数，默认 `64`；通常先选择 Numba 后端和合理线程数，再考虑增大进程数。
+Numba 后端将支持域、梯度、Hessian 打包为连续数组，并行计算积分点响应和局部
+切线；Taichi 后端在统一的 `taichi_updated_lagrangian.py` 中执行标准项和解析
+Taylor 切线。顶部 `ASSEMBLY_BACKEND`、`ASSEMBLY_THREADS` 与
+`ASSEMBLY_CHUNK_SIZE` 控制后端。`benchmark_backends.py` 可在 `msh33` 上比较
+三种方法的单次装配和直接求解时间。
 
 ### 6.4 断点续算
 
@@ -300,15 +278,16 @@ venv/bin/python \
 
 ## 7. Updated-Lagrangian 方柱扭转
 
-`benchmark/twist_updated_lagrangian/run_twist_ul.py` 复现 `方柱扭转.tex` 的三维方柱
+`benchmark/twist_updated_lagrangian/main/run_twist.py` 复现 `方柱扭转.tex` 的三维方柱
 大扭转算例：参考域为 `[-0.5,0.5]×[-0.5,0.5]×[0,6] mm`，材料参数为
 `mu=5704.7 MPa`、`K=283333 MPa`，底面固定，顶面绕 `z` 轴规定
-`360°` 非齐次目标位移，侧面自由。边界采用罚函数约束，文档建议的 `5×5×30`
-节点网格可这样运行：
+`360°` 非齐次目标位移，侧面自由。边界采用罚函数约束；当前默认读取非均匀
+`5×5×30` 四面体 Gmsh 网格：
 
 ```bash
-venv/bin/python benchmark/twist_updated_lagrangian/run_twist_ul.py \
-  --method NSRKPMDEV --nodes 5x5x30 \
+venv/bin/python benchmark/twist_updated_lagrangian/main/run_twist.py \
+  --method NSRKPMDEV \
+  --mesh benchmark/twist_updated_lagrangian/msh/twist_tet4_nonuniform_5x5x30.msh \
   --penalty-factor 100 --initial-load-increment 0.005 \
   --maximum-load-increment 0.02
 ```
@@ -339,7 +318,7 @@ vtk_load_steps/twist_series.pvd
 
 ```bash
 venv/bin/python benchmark/twist_updated_lagrangian/export_twist_vtk_series.py \
-  benchmark/twist_updated_lagrangian/results_updated_lagrangian
+  benchmark/twist_updated_lagrangian/result
 ```
 
 参数既可给单个算例目录，也可给包含多个算例的结果根目录。该命令只读取
@@ -413,11 +392,18 @@ p = -tr(sigma) / 3
 完整测试：
 
 ```bash
-venv/bin/python -m unittest discover -s tests
+for f in tests/test_*.py; do
+  module="tests.${f#tests/}"
+  module="${module%.py}"
+  MPLCONFIGDIR=/tmp/nsni_rkpm_mpl PYTHONPATH=src \
+    venv/bin/python -B -m unittest "$module" -q || exit 1
+done
 venv/bin/python -m unittest discover -s benchmark/sin-cos/main -p 'test_*.py'
 venv/bin/python -m unittest discover -s driven-cavity -p 'test_*.py'
 venv/bin/python -m unittest discover -s incompressible-block-3d -p 'test_*.py'
 ```
+
+2026-09-11 按第一段逐文件命令执行 24 个 `tests/` 模块，共 210 项全部通过。
 
 2026-08-20 完整执行上述四组命令：`tests/` 74 项、`benchmark/sin-cos/` 12 项、
 `benchmark/driven-cavity/` 1 项、`benchmark/incompressible-block-3d/` 21 项，共 108 项全部通过。
@@ -457,12 +443,13 @@ venv/bin/python -m unittest \
 
 ## 11. 性能维护建议
 
-- 三种方法并行优先使用 `--workers 3`；
-- 保持每个进程的 BLAS 线程数为 1，避免 CPU 超额订阅；
-- 同一方法的压力必须顺序续算，不能把四个压力完全拆散并行；
+- 三维 UL 局部装配优先显式选择 `taichi_cpu`；CUDA 使用前必须单独核验；
+- Numba 的 `assembly_threads` 与 MKL/Pardiso 线程会共享 CPU，避免超额订阅；
+- 同一方法的压力应顺序续算，保留前一压力的收敛解作为初值；
 - 大网格先跑单一方法和最低压力，估算内存与单步时间；
-- 使用 `--resume-existing`，避免因中断重复已完成算例；
-- PNG 重绘和 VTK 导出使用专用选项，不要重跑 Newton；
+- 当前 punch runner 不自动读取旧 schema 断点续算；重启时显式缩短压力列表并使用
+  新结果目录；
+- PNG 重绘和 VTK 导出使用只读后处理脚本，不要重跑 Newton；
 - twist 只有存在 `load_step_fields.npz` 时才能免 Newton 重导逐步 VTK；旧 final-only 结果不满足条件；
 - level 16 以上计算前检查可用内存，当前代码尚未实现单算例的分布式并行。
 
@@ -500,7 +487,7 @@ VTK 默认显示参考网格。添加 `Warp By Vector` 并选择 `displacement`�
 ### 12.6 twist 导出器提示没有 `load_step_fields.npz`
 
 说明结果来自旧版求解器，只保存了最终场。标量扭矩历史不足以恢复中间位移和
-压力；使用更新后的 `run_twist_ul.py` 重算一次。不要用最终 VTK 复制或缩放生成
+压力；使用更新后的 `main/run_twist.py` 重算一次。不要用最终 VTK 复制或缩放生成
 看似完整但不满足逐步平衡的动画。
 
 ## 13. 文档维护约定

@@ -25,13 +25,14 @@ class TestCookMembraneSrcFramework(unittest.TestCase):
             traction=0.01,
             boundary_enforcement="direct",
             assembly_backend="python",
-            load_steps=1,
-            initial_load_increment=0.5,
-            maximum_load_increment=0.5,
+            load_steps=3,
             max_iterations=20,
             residual_tolerance=1.0e-9,
         )
         cls.setup = cook.build_setup(cls.config)
+        cls.fbar_config = cook.replace(
+            cls.config, method="NSRKPMDEV_FBAR")
+        cls.fbar_setup = cook.build_setup(cls.fbar_config)
 
     def test_reference_map_and_centered_cells(self):
         mapped = cook.map_reference_coordinates(
@@ -74,6 +75,41 @@ class TestCookMembraneSrcFramework(unittest.TestCase):
         self.assertAlmostEqual(state.minimum_jacobian, 1.0, places=14)
         self.assertEqual(state.tangent.shape, (50, 50))
 
+    def test_cook_fbar_uses_overlapping_one_ring_domains(self):
+        assembler = self.fbar_setup.assembler
+        self.assertIsNotNone(assembler.fbar_domains)
+        self.assertEqual(assembler.fbar_domains.number_of_domains, 25)
+        self.assertEqual(assembler.fbar_domains.ring_depth, 1)
+        np.testing.assert_array_equal(
+            np.sort(assembler.fbar_domains.domain_sizes),
+            [3]*4+[4]*12+[5]*9)
+        center = self.fbar_setup.disc.grid_node(2, 2)
+        self.assertGreater(
+            sum(center in domain.source_point_ids
+                for domain in assembler.fbar_domains.domains),
+            1)
+        self.assertEqual(assembler.stabilization_mode, "isochoric")
+
+    def test_cook_fbar_full_tangent_direction(self):
+        coordinates = self.fbar_setup.model.nodes
+        displacement = np.column_stack((
+            2.0e-4*coordinates[:, 0]+1.0e-4*coordinates[:, 1],
+            -1.5e-4*coordinates[:, 0]+0.5e-4*coordinates[:, 1]))
+        rng = np.random.default_rng(8231)
+        direction = rng.normal(size=displacement.shape)
+        direction /= np.linalg.norm(direction)
+        state = self.fbar_setup.assembler.assemble(
+            displacement, need_tangent=True)
+        step = 2.0e-7
+        plus = self.fbar_setup.assembler.assemble(
+            displacement+step*direction, need_tangent=False).residual
+        minus = self.fbar_setup.assembler.assemble(
+            displacement-step*direction, need_tangent=False).residual
+        numerical = (plus-minus)/(2.0*step)
+        analytical = state.tangent @ direction.ravel()
+        np.testing.assert_allclose(
+            numerical, analytical, rtol=2.5e-5, atol=3.0e-6)
+
     def test_affine_field_recovery(self):
         X = self.setup.model.nodes
         gradient = np.array(((0.002, 0.001), (-0.001, -0.002)))
@@ -85,10 +121,10 @@ class TestCookMembraneSrcFramework(unittest.TestCase):
         np.testing.assert_allclose(
             jacobian, np.linalg.det(np.eye(2)+gradient), atol=1.0e-12)
 
-    def test_nonzero_load_uses_src_newton_continuation(self):
+    def test_nonzero_load_uses_fixed_load_steps(self):
         result = cook.run_case(self.config, self.setup)
-        self.assertGreaterEqual(result.accepted_steps, 2)
-        self.assertEqual(result.rejected_steps, 0)
+        self.assertEqual(
+            sorted({item.load_step for item in result.history}), [1, 2, 3])
         self.assertLess(result.history[-1].relative_residual, 1.0e-9)
         self.assertGreater(result.tip_vertical_displacement, 0.0)
         self.assertGreater(float(np.min(result.J)), 0.0)
@@ -105,8 +141,6 @@ class TestCookMembraneSrcFramework(unittest.TestCase):
             stress=np.zeros((n, 3, 3)),
             pressure=np.zeros(n),
             history=(),
-            accepted_steps=0,
-            rejected_steps=0,
         )
         with tempfile.TemporaryDirectory() as directory:
             folder = cook.save_case_result(result, Path(directory))
@@ -124,7 +158,42 @@ class TestCookMembraneSrcFramework(unittest.TestCase):
             "updated_lagrangian_spatial_2d_plane_strain")
         self.assertEqual(summary["grid_nx_ny"], [4, 4])
         self.assertEqual(summary["stabilization_mode"], "isochoric")
+        self.assertEqual(summary["load_steps"], 3)
+        self.assertAlmostEqual(summary["load_increment"], 1.0/3.0)
         self.assertTrue(folder.name.endswith("-direct-basis-p2"))
+
+    def test_fbar_result_writer_exports_dilatational_diagnostics(self):
+        n = self.fbar_setup.model.number_of_nodes
+        u = np.zeros((n, 2))
+        u_node, u_ip, J, stress, pressure = cook.recover_state(
+            self.fbar_setup, u)
+        state = self.fbar_setup.assembler.evaluate_fbar_state(u)
+        result = cook.CaseResult(
+            config=self.fbar_config, setup=self.fbar_setup,
+            u=u, u_node=u_node, u_ip=u_ip, J=J,
+            stress=stress, pressure=pressure, history=(),
+            raw_pressure=pressure, raw_stress=stress,
+            J_bar=state.projected_jacobian,
+            p_raw=state.raw_pressure, p_bar=state.projected_pressure,
+            p_eff=state.effective_pressure,
+            fbar_domain_size=state.domain_size,
+            fbar_domain_volume=state.domain_volume,
+            fbar_determinant_error=state.determinant_reconstruction_error,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            folder = cook.save_case_result(result, Path(directory))
+            with np.load(folder/"fields.npz") as fields:
+                self.assertTrue({
+                    "J_raw", "J_bar", "p_raw", "p_bar", "p_eff",
+                    "fbar_domain_size", "fbar_domain_volume",
+                }.issubset(fields.files))
+            summary = json.loads((folder/"summary.json").read_text())
+        self.assertEqual(summary["fbar_domain_count"], 25)
+        self.assertEqual(summary["minimum_fbar_domain_size"], 3)
+        self.assertEqual(summary["maximum_fbar_domain_size"], 5)
+        self.assertLess(
+            summary["maximum_fbar_determinant_reconstruction_error"],
+            1.0e-14)
 
     def test_basis_orders_use_distinct_result_folders(self):
         quadratic = cook.CaseResult(
@@ -132,7 +201,7 @@ class TestCookMembraneSrcFramework(unittest.TestCase):
             u=np.empty((0, 2)), u_node=np.empty((0, 2)),
             u_ip=np.empty((0, 2)), J=np.empty(0),
             stress=np.empty((0, 3, 3)), pressure=np.empty(0),
-            history=(), accepted_steps=0, rejected_steps=0)
+            history=())
         linear_config = cook.replace(self.config, basis_order=1)
         linear = cook.replace(quadratic, config=linear_config)
         self.assertNotEqual(

@@ -34,7 +34,11 @@ PROJECT_ROOT = CASE_ROOT.parents[1]
 sys.path.insert(0, str(PROJECT_ROOT/"src"))
 
 from approximation.meshfree import RKPM3D, RKPM3DOptions
-from assemble import UpdatedLagrangianRKPMAssembler, assemble_vector_load
+from assemble import (
+    UpdatedLagrangianRKPMAssembler,
+    assemble_direct_vector_load,
+    assemble_vector_load,
+)
 from core import ComputationalModel, DirichletCondition
 from data_io.vtk import validate_vtu, write_point_data_vtu_3d
 from integration import NodalIntegrationData
@@ -71,6 +75,11 @@ from solvers import (
 PUNCH_MIN = np.array([-0.5, -0.5])
 PUNCH_MAX = np.array([0.5, 0.5])
 
+# External-load application. ``direct`` applies A_I*t_I to the corresponding
+# top nodal coefficient without using the non-interpolatory RKPM shape values;
+# ``rkpm`` retains the consistent sum A_I*phi_I^T*t_I assembly.
+EXTERNAL_LOAD_APPLICATION = "direct"  # "direct" or "rkpm"
+
 # Meshes and methods
 MESH_FILES = (
     # CASE_ROOT / "msh" / "punch_tet4_uniform_9.msh",
@@ -92,12 +101,13 @@ MU = 80.194
 KAPPA = 400889.806
 # KAPPA = 173
 # RKPM and stabilization
-HORIZON_FACTOR = 1.7
+HORIZON_FACTOR = 1.8
 STABILIZATION_SCALE = 1.0
 
 # Boundary enforcement
-BOUNDARY_ENFORCEMENT = "penalty"
-PENALTY_FACTOR = 1.0e4
+# BOUNDARY_ENFORCEMENT = "penalty"
+BOUNDARY_ENFORCEMENT = "direct"
+PENALTY_FACTOR = 1.0e5
 
 # Newton iteration
 ITERATION_METHOD = "newton"  # "newton" or "arc_length"
@@ -114,10 +124,10 @@ ARC_CONSTRAINT_TOLERANCE = 1.0e-8
 
 # Adaptive load continuation
 LOAD_STEPS = 30
-INITIAL_LOAD_INCREMENT = 0.005
+INITIAL_LOAD_INCREMENT =  None
 MAXIMUM_LOAD_INCREMENT = 0.1
 MINIMUM_LOAD_INCREMENT = 1.0e-8
-TARGET_NEWTON_ITERATIONS = 7
+TARGET_NEWTON_ITERATIONS = 8
 MINIMUM_LOAD_GROWTH = 0.75
 MAXIMUM_LOAD_GROWTH = 1.50
 LOAD_FAILURE_REDUCTION = 0.5
@@ -149,6 +159,7 @@ class CaseConfig:
 
     # Loading and material
     pressure: float = PRESSURES[0]
+    external_load_application: str = EXTERNAL_LOAD_APPLICATION
     μ: float = MU
     κ: float = KAPPA
 
@@ -198,6 +209,9 @@ class CaseConfig:
         if self.iteration_method not in ("newton", "arc_length"):
             raise ValueError(
                 "iteration_method must be 'newton' or 'arc_length'")
+        if self.external_load_application not in ("direct", "rkpm"):
+            raise ValueError(
+                "external_load_application must be 'direct' or 'rkpm'")
 
 
 @dataclass(frozen=True)
@@ -385,8 +399,9 @@ def build_unit_pressure_load(
         model: ComputationalModel,
         approx_node,
         disc: PunchDiscretization,
+        application: str,
         ) -> tuple[np.ndarray, np.ndarray, float]:
-    r"""Assemble ``f_ext = Σ_I A_I φ_I^T [0,0,-1]`` on the punch."""
+    """Assemble unit pressure on the punch by the selected application mode."""
     X = model.nodes
     h = disc.spacing
     A_I = np.zeros(model.number_of_nodes)
@@ -400,9 +415,17 @@ def build_unit_pressure_load(
         A_I[node] = patch_width_x*patch_width_y
         t_I[node, 2] = -1.0
     loaded_nodes = np.flatnonzero(A_I > 0.0)
-    f_unit = assemble_vector_load(
-        model.number_of_nodes, 3,
-        approx_node.supports, approx_node.values, A_I, t_I, loaded_nodes)
+    match application:
+        case "direct":
+            f_unit = assemble_direct_vector_load(
+                model.number_of_nodes, 3, A_I, t_I, loaded_nodes)
+        case "rkpm":
+            f_unit = assemble_vector_load(
+                model.number_of_nodes, 3,
+                approx_node.supports, approx_node.values,
+                A_I, t_I, loaded_nodes)
+        case value:
+            raise ValueError(f"unknown external load application: {value}")
     return f_unit, loaded_nodes, float(np.sum(A_I))
 
 
@@ -466,7 +489,7 @@ def build_setup(config: CaseConfig) -> PunchSetup:
 
     # STEP 6: Unit pressure load.
     f_unit, loaded_nodes, loaded_area = build_unit_pressure_load(
-        model, approx_node, disc)
+        model, approx_node, disc, config.external_load_application)
     return PunchSetup(
         config=config,
         disc=disc,
@@ -697,32 +720,38 @@ def continue_load(
         factor for factor in output_load_factors
         if λ < factor < λ_stop-1.0e-14)
     while λ < λ_stop-1.0e-14:
-        # Trial load factor: λ_trial = min(λ + Δλ, λ_stop).
+        # 1. Construct trial load step.
         λ_trial = min(λ+Δλ, λ_stop)
         if milestones:
             λ_trial = min(λ_trial, milestones[0])
+
+        attempted_increment = λ_trial-λ
+
+        # 2. Displacement predictor.
         trial_u = u
         if (config.iteration_method == "newton"
                 and previous_u is not None
                 and previous_increment is not None):
-            ratio = (λ_trial-λ)/previous_increment
+            ratio = attempted_increment/previous_increment
             trial_u = u + ratio*(u-previous_u)
+
+        # 3. Trial Newton solve.
         try:
             solution = solve_load_segment(
                 setup, trial_u, p_ref, λ, λ_trial)
         except RuntimeError:
-            # Reject load step: Δλ <- Δλ / 2.
-            failed_increment = Δλ
-            Δλ *= config.load_failure_reduction
+            # Record and reduce the load increment that actually failed.
+            failed_increment = attempted_increment
+            Δλ = attempted_increment*config.load_failure_reduction
             rejected_steps += 1
             if Δλ < config.minimum_load_increment:
                 raise
             continue
 
-        # Accept load step and grow the next increment.
+        # 4. Accept converged load step.
         accepted_steps += 1
         previous_u = u
-        previous_increment = λ_trial-λ
+        previous_increment = attempted_increment
         u = solution.displacement_coefficients
         history.extend(replace(item, load_step=accepted_steps)
                        for item in solution.iterations)
@@ -731,18 +760,24 @@ def continue_load(
             milestones.pop(0)
         if load_step_callback is not None:
             load_step_callback(u, λ, accepted_steps)
-        # Adjust the next increment toward the target Newton iteration count.
+
+        # 5. Adaptive growth based on Newton convergence.
         newton_iterations = max(1, solution.iterations[-1].iteration)
         growth = np.sqrt(
             config.target_newton_iterations/newton_iterations)
         growth = float(np.clip(
             growth, config.minimum_load_growth,
             config.maximum_load_growth))
-        proposed_increment = growth*Δλ
+        proposed_increment = growth*attempted_increment
+
+        # 6. One-shot protection after a failed step.
         if failed_increment is not None:
             proposed_increment = min(
                 proposed_increment,
                 0.8*failed_increment)
+            failed_increment = None
+
+        # 7. Set increment for next step.
         Δλ = min(config.maximum_load_increment, proposed_increment)
     return u, tuple(history), accepted_steps, rejected_steps
 
@@ -766,7 +801,8 @@ def run_case(
     nx, ny, nz = setup.disc.grid_shape
     animation_root = OUTPUT_ROOT / (
         f"{config.method}-{config.mesh_path.stem}-{nx}x{ny}x{nz}-"
-        f"p{config.pressure:g}MPa-{config.boundary_enforcement}") / "load_steps"
+        f"p{config.pressure:g}MPa-{config.boundary_enforcement}-"
+        f"{config.external_load_application}-load") / "load_steps"
 
     def export_accepted_step(state_u, load_factor, step):
         pressure_mpa = pressure_reference*load_factor
@@ -923,6 +959,7 @@ def save_summary(result: CaseResult, folder: Path) -> None:
         "nodes": result.setup.model.number_of_nodes,
         "dofs": result.setup.assembler.num_dofs,
         "pressure_mpa": config.pressure,
+        "external_load_application": config.external_load_application,
         "iteration_method": config.iteration_method,
         "newton_options": {
             # Adaptive continuation drives one accepted segment per solver call.
@@ -982,7 +1019,8 @@ def save_case_result(result: CaseResult, output_root: Path) -> Path:
     nx, ny, nz = result.setup.disc.grid_shape
     name = (
         f"{config.method}-{config.mesh_path.stem}-{nx}x{ny}x{nz}-"
-        f"p{config.pressure:g}MPa-{config.boundary_enforcement}")
+        f"p{config.pressure:g}MPa-{config.boundary_enforcement}-"
+        f"{config.external_load_application}-load")
     folder = output_root/name
     folder.mkdir(parents=True, exist_ok=True)
     stress_voigt = np.column_stack((
@@ -1003,13 +1041,15 @@ def main() -> None:
     terminal_log(
         "Starting 3-D updated-Lagrangian punch analysis "
         f"({len(MESH_FILES)} mesh, {len(METHODS)} method, "
-        f"iteration={ITERATION_METHOD}, linear_solver=Pardiso)")
+        f"load={EXTERNAL_LOAD_APPLICATION}, iteration={ITERATION_METHOD}, "
+        "linear_solver=Pardiso)")
     for mesh_path in MESH_FILES:
         for method in METHODS:
             base_config = CaseConfig(
                 mesh_path=mesh_path,
                 method=method,
                 pressure=target_pressure,
+                external_load_application=EXTERNAL_LOAD_APPLICATION,
                 μ=MU,
                 κ=KAPPA,
                 horizon_factor=HORIZON_FACTOR,

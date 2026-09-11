@@ -1,0 +1,216 @@
+{
+  "case": "punch_updated_lagrangian_full",
+  "mesh": "punch_tet4_uniform_33.msh",
+  "methods": [
+    "NIRKPM",
+    "NSRKPM",
+    "NSRKPMDEV"
+  ],
+  "state": "undeformed, pressure=1 MPa",
+  "timing_protocol": {
+    "assembly_warmup_calls_excluded": 1,
+    "solver_warmup_calls_excluded": 0,
+    "timed_repetitions": 1,
+    "statistic_plotted": "median",
+    "error_bar": "population standard deviation",
+    "assembly_scope": "residual and consistent tangent",
+    "solver_scope": "equilibration, factorization, solve, residual check",
+    "numba_threads": 128,
+    "taichi_arch": "cpu"
+  },
+  "problem": {
+    "mesh": "punch_tet4_uniform_33.msh",
+    "nodes": 18513,
+    "dofs": 55539,
+    "free_dofs": 52272,
+    "linear_systems": {
+      "NIRKPM": {
+        "shape": [
+          52272,
+          52272
+        ],
+        "nnz": 16736022
+      },
+      "NSRKPM": {
+        "shape": [
+          52272,
+          52272
+        ],
+        "nnz": 16736022
+      },
+      "NSRKPMDEV": {
+        "shape": [
+          52272,
+          52272
+        ],
+        "nnz": 16736022
+      }
+    },
+    "grid_shape": [
+      33,
+      33,
+      17
+    ]
+  },
+  "software": {
+    "python": "3.10.12",
+    "numpy": "2.2.6",
+    "scipy": "1.15.3",
+    "platform": "Linux-6.8.0-138-generic-x86_64-with-glibc2.35",
+    "processor": "x86_64"
+  },
+  "assembly": {
+    "NIRKPM": {
+      "numba": {
+        "samples_seconds": [
+          20.8679049689963
+        ],
+        "median_seconds": 20.8679049689963,
+        "mean_seconds": 20.8679049689963,
+        "std_seconds": 0.0,
+        "min_seconds": 20.8679049689963,
+        "max_seconds": 20.8679049689963,
+        "backend_used": "numba"
+      },
+      "taichi_cpu": {
+        "samples_seconds": [
+          0.048407755995867774
+        ],
+        "median_seconds": 0.048407755995867774,
+        "mean_seconds": 0.048407755995867774,
+        "std_seconds": 0.0,
+        "min_seconds": 0.048407755995867774,
+        "max_seconds": 0.048407755995867774,
+        "backend_used": "taichi_cpu",
+        "relative_residual_difference_vs_numba": 0.0,
+        "relative_matrix_norm_difference_vs_numba": 0.0
+      }
+    },
+    "NSRKPM": {
+      "numba": {
+        "samples_seconds": [
+          130.12200089599355
+        ],
+        "median_seconds": 130.12200089599355,
+        "mean_seconds": 130.12200089599355,
+        "std_seconds": 0.0,
+        "min_seconds": 130.12200089599355,
+        "max_seconds": 130.12200089599355,
+        "backend_used": "numba"
+      },
+      "taichi_cpu": {
+        "samples_seconds": [
+          0.5400642220047303
+        ],
+        "median_seconds": 0.5400642220047303,
+        "mean_seconds": 0.5400642220047303,
+        "std_seconds": 0.0,
+        "min_seconds": 0.5400642220047303,
+        "max_seconds": 0.5400642220047303,
+        "backend_used": "taichi_cpu",
+        "relative_residual_difference_vs_numba": 0.0,
+        "relative_matrix_norm_difference_vs_numba": 0.0
+      }
+    },
+    "NSRKPMDEV": {
+      "numba": {
+        "samples_seconds": [
+          124.17002474001492
+        ],
+        "median_seconds": 124.17002474001492,
+        "mean_seconds": 124.17002474001492,
+        "std_seconds": 0.0,
+        "min_seconds": 124.17002474001492,
+        "max_seconds": 124.17002474001492,
+        "backend_used": "numba"
+      },
+      "taichi_cpu": {
+        "samples_seconds": [
+          0.5892318139958661
+        ],
+        "median_seconds": 0.5892318139958661,
+        "mean_seconds": 0.5892318139958661,
+        "std_seconds": 0.0,
+        "min_seconds": 0.5892318139958661,
+        "max_seconds": 0.5892318139958661,
+        "backend_used": "taichi_cpu",
+        "relative_residual_difference_vs_numba": 0.0,
+        "relative_matrix_norm_difference_vs_numba": 0.0
+      }
+    }
+  },
+  "linear_solve": {
+    "NIRKPM": {
+      "scipy": {
+        "samples_seconds": [
+          586.889718824008
+        ],
+        "median_seconds": 586.889718824008,
+        "mean_seconds": 586.889718824008,
+        "std_seconds": 0.0,
+        "min_seconds": 586.889718824008,
+        "max_seconds": 586.889718824008,
+        "relative_residual": 3.1658469811012694e-11
+      },
+      "pardiso": {
+        "samples_seconds": [
+          2.2848235510173254
+        ],
+        "median_seconds": 2.2848235510173254,
+        "mean_seconds": 2.2848235510173254,
+        "std_seconds": 0.0,
+        "min_seconds": 2.2848235510173254,
+        "max_seconds": 2.2848235510173254,
+        "relative_residual": 5.889833995735756e-13
+      }
+    },
+    "NSRKPM": {
+      "scipy": {
+        "samples_seconds": [
+          294.8644401129859
+        ],
+        "median_seconds": 294.8644401129859,
+        "mean_seconds": 294.8644401129859,
+        "std_seconds": 0.0,
+        "min_seconds": 294.8644401129859,
+        "max_seconds": 294.8644401129859,
+        "relative_residual": 1.9584399559041307e-11
+      },
+      "pardiso": {
+        "samples_seconds": [
+          2.0474430820031557
+        ],
+        "median_seconds": 2.0474430820031557,
+        "mean_seconds": 2.0474430820031557,
+        "std_seconds": 0.0,
+        "min_seconds": 2.0474430820031557,
+        "max_seconds": 2.0474430820031557,
+        "relative_residual": 7.476760230145964e-13
+      }
+    },
+    "NSRKPMDEV": {
+      "scipy": {
+        "samples_seconds": [
+          575.061977756006
+        ],
+        "median_seconds": 575.061977756006,
+        "mean_seconds": 575.061977756006,
+        "std_seconds": 0.0,
+        "min_seconds": 575.061977756006,
+        "max_seconds": 575.061977756006,
+        "relative_residual": 4.7463804109830065e-11
+      },
+      "pardiso": {
+        "samples_seconds": [
+          2.199953049013857
+        ],
+        "median_seconds": 2.199953049013857,
+        "mean_seconds": 2.199953049013857,
+        "std_seconds": 0.0,
+        "min_seconds": 2.199953049013857,
+        "max_seconds": 2.199953049013857,
+        "relative_residual": 5.984212474648191e-13
+      }
+    }
+  }
+}

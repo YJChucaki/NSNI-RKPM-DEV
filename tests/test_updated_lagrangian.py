@@ -9,31 +9,32 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/"src"))
 
-from updated_lagrangian import (  # noqa: E402
-    ULNewtonOptions,
-    UpdatedLagrangianNewtonSolver,
-    UpdatedLagrangianNeoHookean,
+from approximation.meshfree.geometry import RkpmApproximationData  # noqa: E402
+from assemble import (  # noqa: E402
     UpdatedLagrangianRKPMAssembler,
 )
-from approximation.meshfree.geometry import RkpmApproximationData  # noqa: E402
 from core import ComputationalModel  # noqa: E402
 from core.tensor import (  # noqa: E402
     strain_to_voigt,
     stress_to_voigt,
 )
 from integration import NodalIntegrationData  # noqa: E402
+from materials import UpdatedLagrangianNeoHookean  # noqa: E402
 from solvers import (  # noqa: E402
     AlgebraicSolveResult,
     LinearSystemSolver,
     NonlinearConstraintHandler,
     PrescribedDofConstraints,
     ULArcLengthOptions,
+    ULNewtonOptions,
     UpdatedLagrangianArcLengthSolver,
+    UpdatedLagrangianNewtonSolver,
 )
 
 
 def synthetic_spatial_assembler(
-        stabilization_scale: float, stabilization_mode: str = "isochoric"):
+        stabilization_scale: float, stabilization_mode: str = "isochoric",
+        vary_gradients: bool = False, fbar_domains=None):
     gradients_at_point = np.array([
         [-0.5, -0.4],
         [0.5, -0.3],
@@ -47,7 +48,10 @@ def synthetic_spatial_assembler(
         [[-0.09, -0.05], [-0.05, 0.00]],
     ])
     supports = [np.arange(4, dtype=int) for _ in range(4)]
-    gradients = [gradients_at_point.copy() for _ in range(4)]
+    gradients = [
+        (1.0+0.04*point)*gradients_at_point.copy()
+        if vary_gradients else gradients_at_point.copy()
+        for point in range(4)]
     hessians = [hessians_at_point.copy() for _ in range(4)]
     volume = np.full(4, 0.175)
     moment = np.tile(
@@ -74,6 +78,7 @@ def synthetic_spatial_assembler(
         material=UpdatedLagrangianNeoHookean(384.615384615, 833.333333333),
         stabilization_scale=stabilization_scale,
         stabilization_mode=stabilization_mode,
+        fbar_domains=fbar_domains,
     )
 
 

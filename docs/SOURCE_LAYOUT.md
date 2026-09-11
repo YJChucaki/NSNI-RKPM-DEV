@@ -30,7 +30,7 @@ src/
 │   ├── mesh.py                   # MeshData / CellBlock
 │   ├── point_cloud.py            # PointCloud
 │   ├── neighborhoods.py          # 与近似方法无关的空间搜索
-│   ├── nodal_integration.py      # 从三角形/四边形生成节点控制体及几何矩
+│   ├── nodal_integration.py      # 从 tri/quad/tet/hex 生成节点控制体及几何矩
 │   ├── boundaries.py             # 边界点分类与历史二维自由度编排
 │   ├── legacy_2d_geometry.py     # 历史二维网格、体积、邻域表和键状态
 │   └── model_builder.py          # 生成 ComputationalModel
@@ -58,7 +58,10 @@ src/
 ├── assemble/
 │   ├── elasticity/               # 二维/三维线弹性 K、f 和稳定化
 │   ├── hyperelastic/             # TL 超弹性内力和一致切线
-│   ├── updated_lagrangian/       # UL 超弹性残量、切线和 Numba 后端
+│   ├── updated_lagrangian.py     # UL 超弹性残量、切线及后端分派
+│   ├── fbar.py                   # UL 重叠 dilatational-domain F-bar
+│   ├── numba_punch.py            # Punch 材料 Numba 装配后端
+│   ├── taichi_updated_lagrangian.py # 三维 UL 统一 Taichi 后端
 │   └── poisson/                  # 泊松刚度、Taylor/Gauss 积分和源项
 ├── solvers/                      # 独立线性、TL/UL Newton 求解器
 │   ├── linear.py                 # LinearSystemSolver 与三类线性约束
@@ -117,15 +120,13 @@ Assembly → Solver` 主流程的数据入口。
 
 ## 公共导入
 
-算例可使用聚合接口：
+顶层 `src/hyperelastic.py` 和 `src/updated_lagrangian.py` 兼容聚合模块已删除。
+算例应从实际功能包导入，避免模块名与功能目录重叠：
 
 ```python
-from hyperelastic import NeoHookean, TotalLagrangianRKPMAssembler
-from updated_lagrangian import (
-    UpdatedLagrangianNeoHookean,
-    UpdatedLagrangianRKPMAssembler,
-    UpdatedLagrangianNewtonSolver,
-)
+from materials import NeoHookean, UpdatedLagrangianNeoHookean
+from assemble import TotalLagrangianRKPMAssembler, UpdatedLagrangianRKPMAssembler
+from solvers import LoadSteppedNewtonSolver, UpdatedLagrangianNewtonSolver
 ```
 
 正式装配使用分类接口中的 typed assembler：
@@ -139,6 +140,8 @@ from assemble.updated_lagrangian import UpdatedLagrangianRKPMAssembler
 
 `assemble_rkpm_elasticity`、`assemble_vector_load` 等数组函数保留给 assembler
 内部实现、历史兼容层和算子级验证，不应由新的求解流程直接编排。
+`assemble_direct_vector_load` 是明确的例外：它用于直接系数载荷，不经过
+非插值 RKPM 场重构；需要一致弱式载荷时仍使用 `assemble_vector_load`。
 
 物理装配结果先经过约束处理，转换为统一的 `AlgebraicSystem(A, b)`；底层
 `LinearSystemSolver` 只消费该代数系统，不读取 approximation、约束或历史

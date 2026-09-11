@@ -8,6 +8,7 @@ from .elasticity import (
     ElasticAssemblyResult,
     LinearElasticRKPMAssembler,
     PressureProjectionResult,
+    assemble_direct_vector_load,
     assemble_implicit_taylor_stiffness,
     assemble_pressure_projection_stiffness,
     assemble_rkpm_elasticity,
@@ -15,6 +16,13 @@ from .elasticity import (
     strain_displacement_matrices,
 )
 from .hyperelastic import AssemblyResult, TotalLagrangianRKPMAssembler
+from .fbar import (
+    FBarDomain,
+    FBarDomainSet,
+    FBarProjectionState,
+    build_structured_fbar_domains,
+    reconstruct_fbar_deformation_gradients,
+)
 from .legacy_adapters import (
     total_lagrangian_from_legacy_2d,
     total_lagrangian_from_legacy_3d,
@@ -39,6 +47,9 @@ __all__ = [
     "AssemblyResult",
     "ASSEMBLY_BACKENDS",
     "ElasticAssemblyResult",
+    "FBarDomain",
+    "FBarDomainSet",
+    "FBarProjectionState",
     "LinearElasticRKPMAssembler",
     "LinearSystem",
     "PoissonAssemblyResult",
@@ -47,9 +58,12 @@ __all__ = [
     "SpatialAssemblyResult",
     "TotalLagrangianRKPMAssembler",
     "UpdatedLagrangianRKPMAssembler",
+    "build_structured_fbar_domains",
+    "reconstruct_fbar_deformation_gradients",
     "total_lagrangian_from_legacy_2d",
     "total_lagrangian_from_legacy_3d",
     "updated_lagrangian_from_centered_geometry",
+    "assemble_direct_vector_load",
     "assemble_gauss_load",
     "assemble_gauss_stiffness",
     "assemble_implicit_taylor_stiffness",

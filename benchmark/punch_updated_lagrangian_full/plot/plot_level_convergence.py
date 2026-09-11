@@ -12,7 +12,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 
-METHODS = ("NSRKPM", "NSRKPMDEV")
+METHODS = ("NIRKPM", "NSRKPM", "NSRKPMDEV")
+# METHODS = ("NSRKPM", "NSRKPMDEV")
 PRESSURES = (80.0, 160.0, 240.0, 320.0)
 LEVELS = (8, 16, 32)
 REFERENCE = {80.0: 21.0, 160.0: 42.0, 240.0: 58.0, 320.0: 69.0}

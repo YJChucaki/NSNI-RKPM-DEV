@@ -92,6 +92,48 @@ $EndElements
         self.assertTrue(np.all(integration.volumes > 0.0))
         self.assertGreater(mesh_characteristic_spacing(mesh), 0.0)
 
+    def test_tetrahedral_median_dual_nodal_integration(self):
+        points = np.array([
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ])
+        mesh = MeshData(points, (CellBlock("tetra", [[0, 1, 2, 3]]),))
+        integration = nodal_integration_from_mesh(mesh)
+
+        np.testing.assert_allclose(integration.volumes, 1.0/24.0)
+        self.assertAlmostEqual(float(np.sum(integration.volumes)), 1.0/6.0)
+        np.testing.assert_allclose(
+            points+integration.first_moments,
+            [[23.0/144.0, 23.0/144.0, 23.0/144.0],
+             [25.0/48.0, 23.0/144.0, 23.0/144.0],
+             [23.0/144.0, 25.0/48.0, 23.0/144.0],
+             [23.0/144.0, 23.0/144.0, 25.0/48.0]],
+        )
+        self.assertAlmostEqual(
+            mesh_characteristic_spacing(mesh), 0.5*(1.0+np.sqrt(2.0)))
+
+    def test_hexahedral_median_dual_nodal_integration(self):
+        points = np.array([
+            [0.0, 0.0, 0.0], [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0], [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0], [1.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0], [0.0, 1.0, 1.0],
+        ])
+        mesh = MeshData(
+            points, (CellBlock("hexahedron", [np.arange(8)]),))
+        integration = nodal_integration_from_mesh(mesh)
+
+        np.testing.assert_allclose(integration.volumes, 1.0/8.0)
+        self.assertAlmostEqual(float(np.sum(integration.volumes)), 1.0)
+        centroids = points+integration.first_moments
+        np.testing.assert_allclose(
+            np.sort(centroids, axis=0),
+            np.sort(0.25+0.5*points, axis=0),
+        )
+        self.assertAlmostEqual(mesh_characteristic_spacing(mesh), 1.0)
+
     def test_radius_supports_are_deterministic(self):
         points = np.array([[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]])
         supports = radius_supports(points, points, 1.01)

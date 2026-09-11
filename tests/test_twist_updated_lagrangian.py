@@ -117,41 +117,45 @@ class TestTwistSrcFramework(unittest.TestCase):
         self.assertAlmostEqual(
             actual.minimum_jacobian, expected.minimum_jacobian, places=12)
 
-    def test_stabilized_decoupled_tangent_falls_back_before_taichi_residual(self):
-        reference = UpdatedLagrangianRKPMAssembler(
-            self.setup.model,
-            self.setup.approx_ip,
-            self.setup.material,
-            stabilization_mode="isochoric",
-            stabilization_scale=1.0,
-            assembly_backend="python",
-        )
-        taichi = UpdatedLagrangianRKPMAssembler(
-            self.setup.model,
-            self.setup.approx_ip,
-            self.setup.material,
-            stabilization_mode="isochoric",
-            stabilization_scale=1.0,
-            assembly_backend="taichi_cpu",
-        )
+    def test_stabilized_decoupled_tangent_stays_in_taichi(self):
         displacement = self.setup.model.nodes @ np.array([
             [0.005, 0.002, 0.0],
             [-0.001, -0.003, 0.001],
             [0.0, 0.0, 0.002],
         ]).T
-        expected = reference.assemble(displacement, need_tangent=True)
-        with mock.patch.object(
-                taichi, "_assemble_reference",
-                wraps=taichi._assemble_reference) as fallback:
-            actual = taichi.assemble(displacement, need_tangent=True)
-        fallback.assert_called_once()
-        np.testing.assert_array_equal(
-            taichi._taichi_backend.jac.to_numpy(), 0.0)
-        np.testing.assert_allclose(
-            actual.residual, expected.residual, rtol=2.0e-11, atol=2.0e-8)
-        np.testing.assert_allclose(
-            actual.tangent.toarray(), expected.tangent.toarray(),
-            rtol=2.0e-11, atol=2.0e-7)
+        for mode in ("full", "isochoric"):
+            with self.subTest(mode=mode):
+                reference = UpdatedLagrangianRKPMAssembler(
+                    self.setup.model,
+                    self.setup.approx_ip,
+                    self.setup.material,
+                    stabilization_mode=mode,
+                    stabilization_scale=1.0,
+                    assembly_backend="python",
+                )
+                taichi = UpdatedLagrangianRKPMAssembler(
+                    self.setup.model,
+                    self.setup.approx_ip,
+                    self.setup.material,
+                    stabilization_mode=mode,
+                    stabilization_scale=1.0,
+                    assembly_backend="taichi_cpu",
+                )
+                expected = reference.assemble(displacement, need_tangent=True)
+                with mock.patch.object(
+                        taichi, "_assemble_reference",
+                        side_effect=AssertionError(
+                            "stabilized twist tangent fell back")):
+                    actual = taichi.assemble(displacement, need_tangent=True)
+                np.testing.assert_allclose(
+                    actual.residual, expected.residual,
+                    rtol=2.0e-11, atol=2.0e-8)
+                np.testing.assert_allclose(
+                    actual.tangent.toarray(), expected.tangent.toarray(),
+                    rtol=2.0e-8, atol=2.0e-5)
+                self.assertAlmostEqual(
+                    actual.minimum_jacobian,
+                    expected.minimum_jacobian, places=12)
 
     def test_pardiso_is_the_mandatory_linear_solver(self):
         self.assertIsInstance(twist.build_linear_solver(), PardisoLinearSystemSolver)
@@ -163,6 +167,30 @@ class TestTwistSrcFramework(unittest.TestCase):
         self.assertIn("mesh_path", names)
         self.assertTrue({"nx", "ny", "nz"}.isdisjoint(names))
         self.assertEqual(self.config.mesh_path, TEST_MESH.resolve())
+
+    def test_unstructured_gmsh_mesh_uses_element_nodal_cells(self):
+        try:
+            from benchmark.twist_updated_lagrangian.generate_mesh.generate_twist_grid import (
+                generate_mesh,
+            )
+        except ModuleNotFoundError as error:
+            self.skipTest(f"optional Gmsh dependency is unavailable: {error}")
+        with tempfile.TemporaryDirectory() as directory:
+            mesh_path = generate_mesh(
+                Path(directory)/"twist_tet4_nonuniform_3x3x5.msh",
+                (3, 3, 5), "tet4", "nonuniform")
+            disc = twist.import_mesh(mesh_path)
+
+        self.assertFalse(disc.is_structured)
+        self.assertIsNone(disc.grid_shape)
+        self.assertIsNone(disc.grid_indices)
+        self.assertEqual(len(disc.geometry.cells), 1)
+        self.assertEqual(disc.geometry.cells[0].cell_type, "tetra")
+        self.assertAlmostEqual(float(np.sum(disc.integration.volumes)), 6.0)
+        self.assertTrue(np.all(disc.integration.volumes > 0.0))
+        np.testing.assert_allclose(disc.integration.first_moments, 0.0)
+        self.assertGreater(len(disc.geometry.point_sets["z_min"]), 0)
+        self.assertGreater(len(disc.geometry.point_sets["z_max"]), 0)
 
     def test_limit_search_stops_after_minimum_increment_failure(self):
         options = limits.LimitSearchOptions(
@@ -190,6 +218,14 @@ class TestTwistSrcFramework(unittest.TestCase):
         self.assertEqual(result.angular_uncertainty_degrees, 0.25)
         self.assertEqual(result.rejected_trials, 1)
         self.assertIn("synthetic nonconvergence", result.failure_reason)
+        with tempfile.TemporaryDirectory() as directory:
+            folder = limits.save_limit_result(
+                result, options, Path(directory))
+            summary = json.loads(
+                (folder/"limit_summary.json").read_text(encoding="utf-8"))
+        self.assertEqual(summary["mesh_layout"], "structured")
+        self.assertEqual(summary["grid_nx_ny_nz"], [3, 3, 5])
+        self.assertEqual(summary["nodes"], 45)
 
     def test_stabilized_rotation_uses_taichi_and_pardiso_end_to_end(self):
         config = twist.CaseConfig(

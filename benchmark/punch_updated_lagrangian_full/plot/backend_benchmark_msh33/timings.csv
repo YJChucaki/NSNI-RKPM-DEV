@@ -1,0 +1,13 @@
+category,method,backend,sample,seconds
+assembly,NIRKPM,numba,1,20.867904969
+assembly,NIRKPM,taichi_cpu,1,0.048407756
+assembly,NSRKPM,numba,1,130.122000896
+assembly,NSRKPM,taichi_cpu,1,0.540064222
+assembly,NSRKPMDEV,numba,1,124.170024740
+assembly,NSRKPMDEV,taichi_cpu,1,0.589231814
+linear_solve,NIRKPM,scipy,1,586.889718824
+linear_solve,NIRKPM,pardiso,1,2.284823551
+linear_solve,NSRKPM,scipy,1,294.864440113
+linear_solve,NSRKPM,pardiso,1,2.047443082
+linear_solve,NSRKPMDEV,scipy,1,575.061977756
+linear_solve,NSRKPMDEV,pardiso,1,2.199953049

@@ -310,10 +310,9 @@ def save_limit_result(
         ) -> Path:
     """Write accepted states, diagnostics, summary, and optional VTU series."""
     config = result.setup.config
-    shape = result.setup.discretization.grid_shape
     folder = Path(output_root) / (
         f"{result.method}-UL-{config.mesh_path.stem}-"
-        f"{'x'.join(map(str, shape))}-limit-search")
+        f"{result.setup.discretization.resolution_label}-limit-search")
     folder.mkdir(parents=True, exist_ok=True)
     np.savetxt(folder / "nodes_mm.txt", result.setup.model.nodes)
     write_history(folder / "newton_history.csv", result.history)
@@ -361,7 +360,8 @@ def save_limit_result(
         writer.writerows(response_rows)
     save_load_step_fields(
         folder, np.asarray(factors), np.asarray(displacements),
-        np.asarray(pressures), np.asarray(stresses))
+        np.asarray(pressures), np.asarray(stresses),
+        cells=result.setup.discretization.geometry.cells)
     if options.write_vtu:
         export_vtk_series(folder, options.maximum_angle_degrees)
 
@@ -370,7 +370,11 @@ def save_limit_result(
         "benchmark": "square_bar_numerical_rotation_limit",
         "method": result.method,
         "mesh": str(config.mesh_path),
-        "grid_nx_ny_nz": list(shape),
+        "mesh_layout": ("structured" if result.setup.discretization.is_structured
+                        else "unstructured"),
+        "grid_nx_ny_nz": (None if result.setup.discretization.grid_shape is None
+                           else list(result.setup.discretization.grid_shape)),
+        "nodes": result.setup.model.number_of_nodes,
         "assembly_backend": result.setup.assembler.assembly_backend_used,
         "linear_solver": "PardisoLinearSystemSolver",
         "status": result.status,

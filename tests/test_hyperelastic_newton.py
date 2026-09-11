@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from scipy.sparse import coo_matrix
 
-from hyperelastic import (  # noqa: E402
+from solvers import (  # noqa: E402
     LoadSteppedNewtonSolver,
     NewtonOptions,
     PenaltyConstraints,
