@@ -41,3 +41,4 @@ mpl-block-chart/
 # Virtual environments
 venv/
 venv.incomplete/
+benchmark/punch_updated_lagrangian_full/performance/data/

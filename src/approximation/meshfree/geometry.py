@@ -108,26 +108,3 @@ class RkpmApproximationData:
     @property
     def third_derivatives(self) -> tuple[np.ndarray, ...] | None:
         return self.shape_data.third_derivatives
-
-
-@dataclass(frozen=True)
-class RkpmGeometry2D:
-    """Reference RKPM support and nodal-integration data for a 2-D field."""
-
-    supports: tuple[np.ndarray, ...]
-    shapes: tuple[np.ndarray, ...]
-    gradients: tuple[np.ndarray, ...]
-    hessians: tuple[np.ndarray, ...]
-    implicit_gradients: tuple[np.ndarray, ...]
-    integration_indices: np.ndarray
-    integration_volume: np.ndarray
-    integration_first_moment: np.ndarray
-    integration_second_moment: np.ndarray
-
-    @property
-    def shape_data(self) -> ShapeFunctionData:
-        return ShapeFunctionData(
-            supports=self.supports,
-            values=self.shapes,
-            gradients=self.gradients,
-            hessians=self.hessians)

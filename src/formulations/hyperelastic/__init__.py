@@ -1,4 +1,4 @@
-"""Total-Lagrangian hyperelastic kinematics and assembly."""
+"""Total-Lagrangian hyperelastic kinematics."""
 
 from .kinematics import (
     b_green_3d,
@@ -10,22 +10,7 @@ from .kinematics import (
     green_lagrange_strain_gradient,
 )
 
-
-def __getattr__(name):
-    if name in {"AssemblyResult", "TotalLagrangianRKPMAssembler"}:
-        from assemble.hyperelastic import (
-            AssemblyResult,
-            TotalLagrangianRKPMAssembler,
-        )
-        return {
-            "AssemblyResult": AssemblyResult,
-            "TotalLagrangianRKPMAssembler": TotalLagrangianRKPMAssembler,
-        }[name]
-    raise AttributeError(name)
-
 __all__ = [
-    "AssemblyResult",
-    "TotalLagrangianRKPMAssembler",
     "b_green_3d",
     "b_green_plane_strain",
     "deformation_gradient",

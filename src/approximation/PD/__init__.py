@@ -1,10 +1,11 @@
-"""Historical two-dimensional peridynamic approximations.
+"""Public typed peridynamic approximation API.
 
-The implementations retain their established solver APIs while remaining
-separate from the RKPM approximation family in :mod:`approximation.meshfree`.
+All methods consume :class:`core.model.ComputationalModel` and return typed
+bond/gradient data.  Global systems are built by the matching classes in
+:mod:`assemble.peridynamics`.
 """
 
-from .legacy import (
+from approximation.peridynamics import (
     BAPD,
     BAPDSYM,
     CPD_GL,
@@ -12,7 +13,9 @@ from .legacy import (
     NSCPD,
     NSCPDDEV,
     PD,
-    plot_disp_from_data,
+    PDOptions,
+    PeridynamicBondData,
+    PeridynamicGradientData,
 )
 
 __all__ = [
@@ -23,5 +26,7 @@ __all__ = [
     "NSCPD",
     "NSCPDDEV",
     "PD",
-    "plot_disp_from_data",
+    "PDOptions",
+    "PeridynamicBondData",
+    "PeridynamicGradientData",
 ]

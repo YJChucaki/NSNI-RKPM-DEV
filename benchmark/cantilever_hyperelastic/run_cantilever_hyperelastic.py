@@ -7,6 +7,7 @@ import csv
 import sys
 import time
 from collections import defaultdict
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -14,8 +15,15 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(ROOT.parent/"src"))
 
-from approximation import meshfree as ns  # noqa: E402
-from assemble import total_lagrangian_from_legacy_2d  # noqa: E402
+from approximation.meshfree import RKPM2D, RKPMOptions  # noqa: E402
+from approximation.meshfree.geometry import RkpmApproximationData  # noqa: E402
+from approximation.meshfree.nodal_cells import (  # noqa: E402
+    clipped_voronoi_cells,
+    mirrored_voronoi_particle_weights,
+)
+from assemble import TotalLagrangianRKPMAssembler  # noqa: E402
+from core import ComputationalModel  # noqa: E402
+from integration import NodalIntegrationData  # noqa: E402
 from materials import NeoHookean  # noqa: E402
 from solvers import (  # noqa: E402
     LoadSteppedNewtonSolver,
@@ -36,62 +44,62 @@ METHOD_MODES = {
 }
 
 
+@dataclass(frozen=True)
+class CantileverDiscretization:
+    """Typed reference model and RKPM values for this benchmark."""
+
+    model: ComputationalModel
+    approximation: RkpmApproximationData
+    spacing: float
+
+
 def build_reference_problem(
         spacing: float,
         mesh_type: str,
         young_modulus: float,
         poisson_ratio: float):
-    """Build only the reference RKPM geometry; do not assemble linear K."""
+    """Build the solver-neutral model and RKPM approximation."""
     perturbation = 0.0 if mesh_type == "uniform" else 0.25
-    problem = ns.NSRKPMDEV(
-        square_length_x_negative=0.0,
-        square_length_x_positive=LENGTH,
-        square_length_y_negative=HALF_HEIGHT,
-        square_length_y_positive=HALF_HEIGHT,
-        base_grid_spacing_x=spacing,
-        base_grid_spacing_y=spacing,
-        Num_refinement=0,
-        horizon=2.01*spacing,
-        Num_fictitious_layers_in_x_negative=0,
-        Num_fictitious_layers_in_x_positive=0,
-        Num_fictitious_layers_in_y_negative=0,
-        Num_fictitious_layers_in_y_positive=0,
-        Grid_perturbation_scale=perturbation,
-        Young_modulus=young_modulus,
-        Poisson_ratio=poisson_ratio,
-        Exact_problem_info=("cantilever", np.array([DEFAULT_LOAD])),
-        Influence_function="B-spline",
-        Max_possible_neighbors=400,
-        List_of_vertices_for_bc=np.empty((0, 5, 2)),
-        List_of_coordinates_for_bc=np.empty((0, 2), dtype=int),
-        Convergence_criterion=1.0e-10,
-        Max_solver_iterations=1,
-        order_of_accuracy=1,
-        Steps_btw_jacobian_eval=1,
-        Use_linearized_model=True,
-        Stabilization_scale=1.0,
-        Boundary_enforcement="lagrange")
-    problem.create_grid()
-    problem.initialize_nodal_data()
-    problem.calculate_volumes_by_voronoi()
-    problem.find_neighbors()
-    problem.initialize_bond_data()
-    problem.evaluate_influence_state()
-    problem.compute_nodal_integration_cells()
-    problem.compute_rkpm_shape_functions()
-    return problem
+    x = np.arange(0.0, LENGTH+0.5*spacing, spacing)
+    y = np.arange(-HALF_HEIGHT, HALF_HEIGHT+0.5*spacing, spacing)
+    grid = np.meshgrid(x, y, indexing="ij")
+    nodes = np.column_stack([axis.ravel() for axis in grid])
+    if perturbation:
+        rng = np.random.default_rng(20260914)
+        boundary = (
+            np.isclose(nodes[:, 0], 0.0) | np.isclose(nodes[:, 0], LENGTH)
+            | np.isclose(nodes[:, 1], -HALF_HEIGHT)
+            | np.isclose(nodes[:, 1], HALF_HEIGHT))
+        nodes[~boundary] += rng.uniform(
+            -perturbation*spacing, perturbation*spacing,
+            size=(np.count_nonzero(~boundary), 2))
+    bounds = (0.0, LENGTH, -HALF_HEIGHT, HALF_HEIGHT)
+    _, indices, volumes, first, second = clipped_voronoi_cells(
+        nodes, bounds, (spacing, spacing))
+    model = ComputationalModel(
+        nodes=nodes,
+        nodal_weights=mirrored_voronoi_particle_weights(nodes, bounds),
+        integration_data=NodalIntegrationData(
+            indices, volumes, first, second),
+        metadata={
+            "young_modulus": young_modulus,
+            "poisson_ratio": poisson_ratio,
+        },
+    )
+    approximation = RKPM2D(RKPMOptions(
+        horizon=2.01*spacing, order=1)).evaluate(model)
+    return CantileverDiscretization(model, approximation, spacing)
 
 
-def boundary_nodes(problem, x_coordinate: float) -> np.ndarray:
-    tolerance = 1.0e-8*problem.dx
-    physical = problem.integration_node_flag
-    return np.where(physical & (
-        np.abs(problem.nodes[:, 0]-x_coordinate) <= tolerance))[0]
+def boundary_nodes(discretization, x_coordinate: float) -> np.ndarray:
+    tolerance = 1.0e-8*discretization.spacing
+    nodes = discretization.model.nodes
+    return np.flatnonzero(np.abs(nodes[:, 0]-x_coordinate) <= tolerance)
 
 
-def build_direct_clamp_dofs(problem) -> np.ndarray:
+def build_direct_clamp_dofs(discretization) -> np.ndarray:
     """Return both coefficient DOFs at every particle on the left edge."""
-    nodes = boundary_nodes(problem, 0.0)
+    nodes = boundary_nodes(discretization, 0.0)
     dofs = np.empty(2*nodes.size, dtype=int)
     dofs[0::2] = 2*nodes
     dofs[1::2] = 2*nodes+1
@@ -112,10 +120,12 @@ def boundary_quadrature_weights(y_coordinates: np.ndarray) -> np.ndarray:
     return weights
 
 
-def build_end_traction(problem, resultant: float):
+def build_end_traction(discretization, resultant: float):
     """Assemble the reference parabolic end shear into RKPM coefficients."""
-    loaded_nodes = boundary_nodes(problem, LENGTH)
-    y = problem.nodes[loaded_nodes, 1]
+    model = discretization.model
+    approximation = discretization.approximation
+    loaded_nodes = boundary_nodes(discretization, LENGTH)
+    y = model.nodes[loaded_nodes, 1]
     weights = boundary_quadrature_weights(y)
     second_moment_area = 2.0*HALF_HEIGHT**3/3.0
     shear_traction = resultant/(2.0*second_moment_area)*(
@@ -127,31 +137,34 @@ def build_end_traction(problem, resultant: float):
     # quadrature so the applied resultant is exactly the requested P even on
     # a very coarse boundary discretization.
     shear_traction *= resultant/raw_resultant
-    load_weights = np.zeros(problem.num_nodes)
-    load_values = np.zeros((problem.num_nodes, 2))
+    load_weights = np.zeros(model.number_of_nodes)
+    load_values = np.zeros((model.number_of_nodes, 2))
     load_weights[loaded_nodes] = weights
     load_values[loaded_nodes, 1] = shear_traction
     external_force = assemble_vector_load(
-        problem.num_nodes, 2, problem.rkpm_supports, problem.rkpm_shape,
+        model.number_of_nodes, 2, approximation.supports, approximation.values,
         load_weights, load_values, loaded_nodes)
     return external_force, loaded_nodes, float(np.sum(shear_traction*weights))
 
 
-def reconstruct_displacement(problem, coefficients):
-    displacement = np.zeros_like(coefficients)
-    for node in problem.integration_node_ind:
-        displacement[node] = (
-            problem.rkpm_shape[node] @ coefficients[problem.rkpm_supports[node]])
-    return displacement
+def reconstruct_displacement(discretization, coefficients):
+    approximation = discretization.approximation
+    return np.asarray([
+        shape @ coefficients[support]
+        for support, shape in zip(
+            approximation.supports, approximation.values)
+    ])
 
 
-def recover_cauchy_pressure(problem, coefficients, material):
+def recover_cauchy_pressure(discretization, coefficients, material):
     """Recover compression-positive pressure ``-tr(sigma)/3`` at particles."""
-    pressure = np.zeros(problem.num_nodes)
-    cauchy_stress = np.zeros((problem.num_nodes, 3, 3))
-    for node in problem.integration_node_ind:
-        support = problem.rkpm_supports[node]
-        F2 = np.eye(2)+coefficients[support].T @ problem.rkpm_gradient[node]
+    model = discretization.model
+    approximation = discretization.approximation
+    pressure = np.zeros(model.number_of_nodes)
+    cauchy_stress = np.zeros((model.number_of_nodes, 3, 3))
+    for node in model.integration_data.indices:
+        support = approximation.supports[node]
+        F2 = np.eye(2)+coefficients[support].T @ approximation.gradients[node]
         F = np.eye(3)
         F[:2, :2] = F2
         response = material.evaluate(F)
@@ -298,14 +311,14 @@ def tangent_directional_error(
     return min(errors, key=lambda item: item[1]), errors
 
 
-def plot_displacement(problem, displacement, output: Path, deformation_scale: float):
+def plot_displacement(discretization, displacement, output: Path, deformation_scale: float):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     import matplotlib.tri as mtri
 
-    physical = problem.integration_node_flag
-    nodes = problem.nodes[physical]
+    physical = discretization.model.integration_data.active
+    nodes = discretization.model.nodes[physical]
     values = displacement[physical]
     deformed = nodes+deformation_scale*values
     triangulation = mtri.Triangulation(deformed[:, 0], deformed[:, 1])
@@ -349,14 +362,14 @@ def plot_residual_history(iterations, output: Path):
     plt.close(figure)
 
 
-def plot_pressure(problem, displacement, pressure, output, method, deformation_scale):
+def plot_pressure(discretization, displacement, pressure, output, method, deformation_scale):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     import matplotlib.tri as mtri
 
-    physical = problem.integration_node_flag
-    nodes = problem.nodes[physical]
+    physical = discretization.model.integration_data.active
+    nodes = discretization.model.nodes[physical]
     deformed = nodes+deformation_scale*displacement[physical]
     triangulation = mtri.Triangulation(deformed[:, 0], deformed[:, 1])
     values = pressure[physical]
@@ -417,7 +430,7 @@ def main():
         raise ValueError(
             "Poisson ratio must satisfy -1 < nu < 0.5")
     start = time.time()
-    problem = build_reference_problem(
+    discretization = build_reference_problem(
         arguments.spacing, arguments.mesh_type,
         arguments.young_modulus, arguments.poisson_ratio)
     material = NeoHookean.from_young_poisson(
@@ -426,14 +439,14 @@ def main():
     stabilization_scale = (
         0.0 if stabilization_mode == "none"
         else arguments.stabilization_scale*default_stabilization)
-    assembler = total_lagrangian_from_legacy_2d(
-        problem, material,
+    assembler = TotalLagrangianRKPMAssembler(
+        discretization.model, discretization.approximation, material,
         stabilization_scale=stabilization_scale,
         higher_tangent_step=arguments.higher_tangent_step,
         stabilization_mode=stabilization_mode)
-    fixed_dofs = build_direct_clamp_dofs(problem)
+    fixed_dofs = build_direct_clamp_dofs(discretization)
     external_force, loaded_nodes, integrated_load = build_end_traction(
-        problem, arguments.load)
+        discretization, arguments.load)
     solver = LoadSteppedNewtonSolver(
         assembler,
         reference_external_force=external_force,
@@ -448,17 +461,17 @@ def main():
 
     result = solver.solve()
     displacement = reconstruct_displacement(
-        problem, result.displacement_coefficients)
+        discretization, result.displacement_coefficients)
     pressure, cauchy_stress = recover_cauchy_pressure(
-        problem, result.displacement_coefficients, material)
+        discretization, result.displacement_coefficients, material)
     reports = analyze_quadratic_convergence(result.iterations)
     folder = arguments.output_root/(
         f"{arguments.method}-NeoHookean-cantilever-{arguments.mesh_type}"
         f"-h{arguments.spacing:g}-nu{arguments.poisson_ratio:g}"
         f"-P{arguments.load:g}-bc_direct")
     folder.mkdir(parents=True, exist_ok=True)
-    physical = problem.integration_node_flag
-    np.savetxt(folder/"nodes.txt", problem.nodes[physical])
+    physical = discretization.model.integration_data.active
+    np.savetxt(folder/"nodes.txt", discretization.model.nodes[physical])
     np.savetxt(folder/"disp.txt", displacement[physical])
     np.savetxt(folder/"disp_coeff.txt", result.displacement_coefficients)
     np.savetxt(folder/"pressure.txt", pressure[physical])
@@ -470,12 +483,12 @@ def main():
     write_history(folder/"newton_history.csv", result.iterations)
     write_quadratic_report(folder/"quadratic_convergence.txt", reports)
     plot_displacement(
-        problem, displacement, folder/"displacement_contours.png",
+        discretization, displacement, folder/"displacement_contours.png",
         arguments.deformation_scale)
     plot_residual_history(
         result.iterations, folder/"newton_residual_history.png")
     plot_pressure(
-        problem, displacement, pressure, folder/"pressure_contour.png",
+        discretization, displacement, pressure, folder/"pressure_contour.png",
         arguments.method, arguments.deformation_scale)
 
     final_state = assembler.assemble(
@@ -488,7 +501,7 @@ def main():
     tangent_step, tangent_error = best_tangent_check
     tip_nodes = loaded_nodes
     tip_vertical = float(np.mean(displacement[tip_nodes, 1]))
-    left_nodes = boundary_nodes(problem, 0.0)
+    left_nodes = boundary_nodes(discretization, 0.0)
     clamp_error = float(np.max(np.abs(displacement[left_nodes])))
     quadratic_steps = sum(report["quadratic_observed"] for report in reports)
     rapid_final_steps = sum(
@@ -506,7 +519,7 @@ def main():
         "spacing": arguments.spacing,
         "mesh_type": arguments.mesh_type,
         "physical_nodes": int(np.count_nonzero(physical)),
-        "coefficient_nodes": problem.num_nodes,
+        "coefficient_nodes": discretization.model.number_of_nodes,
         "load_steps": arguments.load_steps,
         "load_step_exponent": arguments.load_step_exponent,
         "load_predictor": arguments.load_predictor,

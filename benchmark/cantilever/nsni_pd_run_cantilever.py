@@ -23,7 +23,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]/"src"))
 from approximation import meshfree as ns
-from postprocessing.metrics import displacement_error_metrics
+from postprocessing.metrics import field_error_metrics
 from data_io.legacy_text import write_legacy_2d_results
 
 
@@ -143,7 +143,10 @@ def main():
                 solver_class, refinement, nu_value, grid_perturbation_scale)
             problem.setup_problem()
             problem.solve()
-            errors = displacement_error_metrics(problem)
+            indices = np.asarray(problem.integration_node_ind, dtype=int)
+            errors = field_error_metrics(
+                problem.disp_eval[indices], problem.disp_ex[indices],
+                problem.integration_volume[indices])
             l2, rms = errors['l2'], errors['rms']
             folder = '%s-cantilever-%s-mesh_%d-%s_ghost_%s_nu%s' % (
                 name, mesh_type, refinement, order,

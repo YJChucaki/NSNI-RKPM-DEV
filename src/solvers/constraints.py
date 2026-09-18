@@ -193,21 +193,6 @@ def apply_fixed_dof_values(
     return vector
 
 
-def penalty_residual_and_tangent(
-        penalty: PenaltyConstraints | ULPenaltyConstraints,
-        u: np.ndarray,
-        λ: float,
-        ) -> tuple[np.ndarray, csr_matrix]:
-    """Return penalty residual and tangent for a nonlinear state.
-
-    This function remains as a compatibility helper; new code should use the
-    penalty object's ``residual`` method or ``NonlinearConstraintHandler``.
-    """
-    if not isinstance(penalty, (PenaltyConstraints, ULPenaltyConstraints)):
-        raise TypeError("penalty must be a penalty constraint object")
-    return penalty.residual(u, λ), penalty.tangent
-
-
 class NonlinearConstraintHandler:
     """Apply direct and penalty constraints to a nonlinear Newton state.
 

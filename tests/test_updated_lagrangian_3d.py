@@ -22,7 +22,7 @@ from core import ComputationalModel  # noqa: E402
 from core.tensor import strain_to_voigt, stress_to_voigt  # noqa: E402
 from integration import NodalIntegrationData  # noqa: E402
 from formulations.updated_lagrangian.kinematics import deviatoric  # noqa: E402
-from acceleration.numba import punch_assembly as numba_punch  # noqa: E402
+from assemble import numba_punch  # noqa: E402
 from assemble import taichi_updated_lagrangian  # noqa: E402
 
 

@@ -1,0 +1,453 @@
+"""Research entry point for linear hardening thick-walled cylinder benchmark.
+
+Internal units are mm, N, and MPa (or consistent units). The computation follows:
+
+1. import_cylinder: Read mesh and extract boundary node sets from gmsh Physical Groups
+2. build_boundary_conditions: Apply specific boundary conditions (fixed DOFs, values)
+3. solve: Incremental solving with Newton iterations
+4. output: Write CSV, JSON, VTU files
+"""
+
+from __future__ import annotations
+
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+CASE_ROOT = Path(__file__).resolve().parents[1]
+PROJECT_ROOT = CASE_ROOT.parents[1]
+SRC_ROOT = PROJECT_ROOT / "src"
+if str(SRC_ROOT) not in sys.path:
+    sys.path.insert(0, str(SRC_ROOT))
+
+from assemble import SmallStrainPlasticityRKPMAssembler
+from import_cylinder import (
+    BenchmarkConfig,
+    BoundaryNodeSets,
+    CylinderImportedModel,
+    CylinderInput,
+    NewtonControl,
+    compute_benchmark_config,
+    import_cylinder,
+    print_boundary_info,
+)
+from output_cylinder import (
+    CaseResult,
+    StepResult,
+    case_result_name,
+    compute_pressure_force,
+    export_plastic_strain_to_txt,
+    export_step_to_vtu,
+    extract_inner_wall_displacement,
+    save_case_metadata,
+    save_case_result_csv,
+)
+from solvers import SmallStrainNewtonOptions, SmallStrainNewtonSolver
+
+
+# ============================================================
+# RESEARCHER INPUT
+# Modify this block to define the numerical experiment.
+# ============================================================
+
+MESH_DIR = CASE_ROOT / "mesh"
+RESULT_DIR = CASE_ROOT / "results"
+VTU_DIR = CASE_ROOT / "vtu_output"
+
+DEFAULT_GEOMETRY = {
+    'Ri': 1.0,
+    'Re': 1.3,
+}
+
+DEFAULT_MATERIAL = {
+    'E': 70000.0,
+    'nu': 0.3,
+    'sigma_y0': 250.0,
+    'Et': 700.0,
+}
+
+DEFAULT_RKPM = {
+    'horizon_factor': 1.8,
+}
+
+DEFAULT_SOLVER = NewtonControl(
+    max_iterations=100,
+    residual_tolerance=1e-6,
+)
+
+DEFAULT_BENCHMARK = {
+    'n_steps': 20,
+}
+
+
+# ============================================================
+# BOUNDARY CONDITIONS (applied to boundary node sets)
+# ============================================================
+
+
+@dataclass(frozen=True)
+class AppliedBoundaryConditions:
+    """Boundary conditions ready for solver.
+    
+    Built from BoundaryNodeSets by applying specific constraints.
+    """
+    
+    # Essential (Dirichlet) boundary conditions
+    fixed_dofs: np.ndarray      # DOF indices to fix
+    fixed_values: np.ndarray    # Fixed values
+    
+    # Loading boundary
+    loading_nodes: np.ndarray   # Nodes for pressure loading
+
+
+def build_boundary_conditions(
+    boundary_sets: BoundaryNodeSets,
+    dimension: int
+) -> AppliedBoundaryConditions:
+    """Build boundary conditions from boundary node sets.
+    
+    This function applies the specific boundary conditions:
+    
+    1. Symmetry conditions:
+       - x_symmetry: u_x = 0 (nodes on x=0 plane)
+       - y_symmetry: u_y = 0 (nodes on y=0 plane)
+    
+    2. Loading:
+       - inner_wall: Internal pressure loading
+       - outer_wall: Free (no constraints)
+    
+    Args:
+        boundary_sets: Boundary node sets from import
+        dimension: Problem dimension (2 for plane strain)
+        
+    Returns:
+        Applied boundary conditions ready for solver
+    """
+    bc_dofs = []
+    bc_values = []
+    
+    # x=0 symmetry: u_x = 0
+    for node in boundary_sets.x_symmetry:
+        bc_dofs.append(node * dimension + 0)
+        bc_values.append(0.0)
+    
+    # y=0 symmetry: u_y = 0
+    for node in boundary_sets.y_symmetry:
+        bc_dofs.append(node * dimension + 1)
+        bc_values.append(0.0)
+    
+    # Note: outer_wall is free (no constraints)
+    # inner_wall will be used for pressure loading
+    
+    return AppliedBoundaryConditions(
+        fixed_dofs=np.array(bc_dofs, dtype=int),
+        fixed_values=np.array(bc_values),
+        loading_nodes=boundary_sets.inner_wall,
+    )
+
+
+# ============================================================
+# SOLVE WORKFLOW
+# ============================================================
+
+
+def solve_cylinder(
+    imported: CylinderImportedModel,
+    config: BenchmarkConfig,
+    control: NewtonControl,
+    verbose: bool = True,
+    export_vtu: bool = True,
+) -> CaseResult:
+    """Solve linear hardening cylinder benchmark.
+    
+    Args:
+        imported: Imported model with boundary node sets
+        config: Benchmark configuration
+        control: Newton solver control
+        verbose: Print progress
+        export_vtu: Export VTU files at selected steps
+        
+    Returns:
+        Complete case result
+    """
+    if verbose:
+        print(f"\n{'='*70}")
+        print(f"Method: {imported.input.method}, Mesh: {imported.input.mesh_path.name}")
+        print(f"{'='*70}")
+        print(f"Nodes: {imported.model.number_of_nodes}")
+        print(f"Horizon: {imported.discretization.horizon:.4f}")
+        print(f"H: {imported.input.H:.2f} MPa")
+        print(f"q_lim: {config.q_lim:.2f} MPa")
+        
+        # Print boundary information
+        print_boundary_info(imported)
+    
+    # Build RKPM approximation
+    approx = imported.discretization.rkpm.evaluate(
+        imported.model, 
+        imported.model.nodes
+    )
+    
+    if verbose:
+        print(f"\nIntegration points: {len(approx.evaluation_points)}")
+    
+    # Build assembler
+    assembler = SmallStrainPlasticityRKPMAssembler(
+        model=imported.model,
+        approximation=approx,
+        material=imported.material,
+    )
+    
+    # Apply boundary conditions (THIS IS WHERE BCs ARE ACTUALLY APPLIED)
+    boundary_conditions = build_boundary_conditions(
+        imported.boundary_sets,
+        imported.model.dimension
+    )
+    
+    if verbose:
+        print(f"\nApplied Boundary Conditions:")
+        print(f"  Fixed DOFs: {len(boundary_conditions.fixed_dofs)}")
+        print(f"  Loading nodes (inner wall): {len(boundary_conditions.loading_nodes)}")
+    
+    # Solve incrementally
+    if verbose:
+        print(f"\nSolving {config.n_steps} steps...")
+        if export_vtu:
+            print(f"VTU export at steps: {config.vtu_export_steps}")
+        print(f"{'Step':<6} {'λ':<10} {'p (MPa)':<12} {'u_r':<14} "
+              f"{'max(εᵖ)':<12} {'#plastic':<10} {'Iter':<6} {'VTU':<5}")
+        print("-" * 90)
+    
+    steps = []
+    pressures = config.load_factors * config.q_lim
+    
+    t_start = time.time()
+    
+    for i, (lf, p) in enumerate(zip(config.load_factors, pressures), 1):
+        # Compute reference force on loading boundary
+        f_ref = compute_pressure_force(
+            imported.model.nodes,
+            boundary_conditions.loading_nodes,
+            p,
+            dim=imported.model.dimension,
+        )
+        
+        # Solver options
+        solver_opts = SmallStrainNewtonOptions(
+            load_steps=1,
+            maximum_iterations=control.max_iterations,
+            residual_tolerance=control.residual_tolerance,
+        )
+        
+        # Create solver with applied boundary conditions
+        solver = SmallStrainNewtonSolver(
+            assembler=assembler,
+            reference_external_force=f_ref,
+            fixed_dofs=boundary_conditions.fixed_dofs,
+            fixed_values=boundary_conditions.fixed_values,
+            options=solver_opts,
+        )
+        
+        # Solve
+        try:
+            result = solver.solve()
+            
+            u = result.displacement_coefficients
+            state = result.state
+            
+            # Extract results
+            u_r = extract_inner_wall_displacement(
+                u, 
+                boundary_conditions.loading_nodes,
+                imported.model.nodes
+            )
+            max_ep = np.max(state.equivalent_plastic_strain)
+            n_plastic = np.sum(state.equivalent_plastic_strain > 1e-10)
+            n_iter = len(result.iterations)
+            
+            # Store step result
+            step_result = StepResult(
+                step=i,
+                load_factor=lf,
+                pressure=p,
+                displacement=u,
+                state=state,
+                u_r_inner=u_r,
+                max_plastic_strain=max_ep,
+                n_plastic_points=n_plastic,
+                n_iterations=n_iter,
+            )
+            steps.append(step_result)
+            
+            # Export VTU if requested
+            vtu_marker = ""
+            if export_vtu and i in config.vtu_export_steps:
+                temp_result = CaseResult(
+                    imported=imported,
+                    config=config,
+                    steps=[step_result],
+                    converged=False,
+                )
+                export_step_to_vtu(temp_result, step_result, VTU_DIR)
+                export_plastic_strain_to_txt(temp_result, step_result, VTU_DIR)
+                vtu_marker = "[VTU]"
+            
+            if verbose:
+                print(f"{i:<6} {lf:<10.4f} {p:<12.2f} {float(u_r):<14.6e} "
+                      f"{float(max_ep):<12.6e} {n_plastic:<10} {n_iter:<6} {vtu_marker:<5}")
+            
+        except Exception as e:
+            if verbose:
+                print(f"{i:<6} FAILED: {str(e)[:60]}")
+            break
+    
+    t_elapsed = time.time() - t_start
+    
+    converged = len(steps) == config.n_steps
+    
+    if verbose:
+        print("-" * 90)
+        print(f"Completed {len(steps)}/{config.n_steps} steps in {t_elapsed:.1f}s")
+        if converged:
+            print(f"✓ All steps converged")
+        else:
+            print(f"✗ Stopped at step {len(steps)}")
+    
+    return CaseResult(
+        imported=imported,
+        config=config,
+        steps=steps,
+        converged=converged,
+    )
+
+
+# ============================================================
+# MAIN ENTRY POINT
+# ============================================================
+
+
+def run_benchmark(
+    mesh_file: str,
+    method: str,
+    geometry: dict = None,
+    material: dict = None,
+    rkpm: dict = None,
+    solver: NewtonControl = None,
+    benchmark: dict = None,
+    export_vtu: bool = True,
+    save_results: bool = True,
+    verbose: bool = True,
+) -> CaseResult:
+    """Run a single benchmark case.
+    
+    Args:
+        mesh_file: Mesh filename (relative to MESH_DIR)
+        method: RKPM method ('NIRKPM', 'NSRKPM', 'NSRKPMDEV')
+        geometry: Geometry parameters (Ri, Re)
+        material: Material parameters (E, nu, sigma_y0, Et)
+        rkpm: RKPM parameters (horizon_factor)
+        solver: Solver control parameters
+        benchmark: Benchmark config (n_steps)
+        export_vtu: Export VTU files
+        save_results: Save CSV and metadata
+        verbose: Print progress
+        
+    Returns:
+        Complete case result
+    """
+    # Merge with defaults
+    geom = {**DEFAULT_GEOMETRY, **(geometry or {})}
+    mat = {**DEFAULT_MATERIAL, **(material or {})}
+    rkpm_params = {**DEFAULT_RKPM, **(rkpm or {})}
+    solver_ctrl = solver or DEFAULT_SOLVER
+    bench = {**DEFAULT_BENCHMARK, **(benchmark or {})}
+    
+    # Compute hardening modulus
+    H = mat['E'] * mat['Et'] / (mat['E'] - mat['Et'])
+    
+    # Build input
+    params = CylinderInput(
+        mesh_path=MESH_DIR / mesh_file,
+        method=method,
+        Ri=geom['Ri'],
+        Re=geom['Re'],
+        E=mat['E'],
+        nu=mat['nu'],
+        sigma_y0=mat['sigma_y0'],
+        H=H,
+        horizon_factor=rkpm_params['horizon_factor'],
+    )
+    
+    # Import model (reads mesh, extracts boundary node sets)
+    imported = import_cylinder(params)
+    
+    # Compute benchmark configuration
+    config = compute_benchmark_config(
+        Ri=geom['Ri'],
+        Re=geom['Re'],
+        sigma_y0=mat['sigma_y0'],
+        n_steps=bench['n_steps'],
+    )
+    
+    # Solve (applies boundary conditions and solves)
+    result = solve_cylinder(
+        imported=imported,
+        config=config,
+        control=solver_ctrl,
+        verbose=verbose,
+        export_vtu=export_vtu,
+    )
+    
+    # Save results
+    if save_results and result.converged:
+        case_name = case_result_name(imported)
+        
+        csv_file = RESULT_DIR / f"{case_name}.csv"
+        save_case_result_csv(result, csv_file)
+        
+        json_file = RESULT_DIR / f"{case_name}.json"
+        save_case_metadata(result, json_file)
+        
+        if verbose:
+            print(f"\nResults saved:")
+            print(f"  CSV: {csv_file.name}")
+            print(f"  Metadata: {json_file.name}")
+            if export_vtu:
+                print(f"  VTU files: {VTU_DIR.name}/")
+    
+    return result
+
+
+# ============================================================
+# COMMAND-LINE INTERFACE
+# ============================================================
+
+
+if __name__ == '__main__':
+    mesh = 'cylinder_fine.msh'
+    method = 'NIRKPM'
+    
+    if len(sys.argv) > 1:
+        mesh = sys.argv[1]
+    if len(sys.argv) > 2:
+        method = sys.argv[2]
+    
+    print(f"\nLinear Hardening Thick Cylinder Benchmark")
+    print(f"Mesh: {mesh}")
+    print(f"Method: {method}")
+    
+    result = run_benchmark(
+        mesh_file=mesh,
+        method=method,
+        export_vtu=True,
+        save_results=True,
+        verbose=True,
+    )
+    
+    if result.converged:
+        print(f"\n✓ SUCCESS")
+    else:
+        print(f"\n✗ INCOMPLETE")

@@ -1,11 +1,11 @@
 """Newton and spherical arc-length solvers for spatial RKPM equations.
 
 This solver is a deliberately separate implementation from
-:mod:`hyperelastic.newton`: it only supports dead loads with optional
-penalty constraints and uses a symmetric Jacobi-equilibrated solve of the
-free system (no multiplier saddle point). The fixed-load solver uses
-Newton--Raphson with Armijo backtracking; the arc-length solver uses a
-spherical predictor-corrector and two solves with the same free tangent.
+:mod:`hyperelastic.newton`: it supports dead loads and explicit
+state-dependent loads with optional penalty constraints.  The fixed-load
+solver uses Newton--Raphson with Armijo backtracking; the dead-load
+arc-length solver uses a spherical predictor-corrector and two solves with
+the same free tangent.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
+from scipy.sparse import csr_matrix, issparse
 
 from assemble.updated_lagrangian import (
     UpdatedLagrangianRKPMAssembler,
@@ -87,6 +88,29 @@ class ULNewtonResult:
 
 
 @dataclass(frozen=True)
+class ULExternalLoadState:
+    """External load evaluated at one Newton trial state.
+
+    ``force`` is the full coefficient-space external force.  ``tangent`` is
+    its derivative with respect to the coefficient vector, *not* its
+    contribution to the residual tangent.  The Newton solver therefore uses
+    ``K_internal + K_penalty - tangent``.  A ``None`` tangent denotes a dead
+    load.
+    """
+
+    force: np.ndarray
+    tangent: csr_matrix | None = None
+
+
+class ULNewtonConvergenceError(RuntimeError):
+    """Newton failure retaining the iterations completed in the attempt."""
+
+    def __init__(self, message: str, iterations: tuple[ULNewtonIteration, ...]):
+        super().__init__(message)
+        self.iterations = iterations
+
+
+@dataclass(frozen=True)
 class ULArcLengthOptions:
     """Controls for spherical arc-length predictor-corrector steps."""
 
@@ -134,11 +158,17 @@ class ULArcLengthResult:
 
 
 class UpdatedLagrangianNewtonSolver:
-    """Newton--Raphson solver with dead loads and optional clamp penalty."""
+    """Newton--Raphson solver with dead or state-dependent external loads.
+
+    The legacy ``reference_external_force`` interface remains a dead-load
+    convenience path.  State-dependent loads use ``external_load`` and must
+    return the force evaluated at the *current trial coefficients* plus its
+    coefficient derivative when a tangent is requested.
+    """
 
     def __init__(
             self, assembler: UpdatedLagrangianRKPMAssembler,
-            reference_external_force: np.ndarray,
+            reference_external_force: np.ndarray | None = None,
             fixed_dofs: np.ndarray | None = None,
             penalty_constraints: PenaltyConstraints | ULPenaltyConstraints | None = None,
             options: ULNewtonOptions | None = None,
@@ -146,12 +176,26 @@ class UpdatedLagrangianNewtonSolver:
             prescribed_values: np.ndarray | Callable[[float], np.ndarray] | None = None,
             constraints: NonlinearConstraintHandler | None = None,
             linear_solver: object | None = None,
-            residual_callback: Callable[[ULNewtonResidual], None] | None = None):
+            residual_callback: Callable[[ULNewtonResidual], None] | None = None,
+            external_load: Callable[
+                [np.ndarray, float, bool], ULExternalLoadState] | None = None):
         self.assembler = assembler
-        self.reference_external_force = np.asarray(
-            reference_external_force, dtype=float)
-        if self.reference_external_force.shape != (assembler.num_dofs,):
-            raise ValueError("reference_external_force has an invalid shape")
+        if reference_external_force is None and external_load is None:
+            raise ValueError(
+                "provide reference_external_force or an external_load callback")
+        if reference_external_force is not None and external_load is not None:
+            raise ValueError(
+                "provide reference_external_force or external_load, not both")
+        if external_load is not None and not callable(external_load):
+            raise TypeError("external_load must be callable")
+        self.external_load = external_load
+        self.reference_external_force = None
+        if reference_external_force is not None:
+            self.reference_external_force = np.asarray(
+                reference_external_force, dtype=float)
+            if (self.reference_external_force.shape != (assembler.num_dofs,)
+                    or not np.all(np.isfinite(self.reference_external_force))):
+                raise ValueError("reference_external_force has an invalid shape")
         if constraints is not None:
             if not isinstance(constraints, NonlinearConstraintHandler):
                 raise TypeError("constraints must be a NonlinearConstraintHandler")
@@ -186,6 +230,45 @@ class UpdatedLagrangianNewtonSolver:
             raise TypeError("residual_callback must be callable")
         self.iteration_callback = iteration_callback
         self.residual_callback = residual_callback
+
+    def _external_load_state(
+            self, coefficients: np.ndarray, load_factor: float,
+            need_tangent: bool) -> ULExternalLoadState:
+        """Evaluate and validate the external load at one trial state."""
+        if self.external_load is None:
+            return ULExternalLoadState(
+                load_factor*self.reference_external_force, None)
+        result = self.external_load(coefficients, load_factor, need_tangent)
+        if not isinstance(result, ULExternalLoadState):
+            raise TypeError("external_load must return ULExternalLoadState")
+        force = np.asarray(result.force, dtype=float).reshape(-1)
+        if (force.shape != (self.assembler.num_dofs,)
+                or not np.all(np.isfinite(force))):
+            raise ValueError("external load force has an invalid shape or values")
+        tangent = result.tangent
+        if need_tangent and tangent is None:
+            raise ValueError(
+                "state-dependent external_load must supply a tangent when "
+                "need_tangent=True")
+        if tangent is not None:
+            if not issparse(tangent):
+                raise TypeError("external load tangent must be a sparse matrix")
+            tangent = tangent.tocsr()
+            expected = (self.assembler.num_dofs, self.assembler.num_dofs)
+            if tangent.shape != expected or not np.all(np.isfinite(tangent.data)):
+                raise ValueError("external load tangent has an invalid shape or values")
+        return ULExternalLoadState(force, tangent)
+
+    def _residual_state(self, u, load_factor, need_tangent):
+        """Assemble one consistent residual and, optionally, its load state."""
+        external = self._external_load_state(u, load_factor, need_tangent)
+        state = self.assembler.assemble(
+            u, external_force=external.force, need_tangent=need_tangent)
+        residual = state.residual.copy()
+        pen = self.constraints.penalty_constraints
+        if pen is not None:
+            residual += pen.residual(u.ravel(), load_factor)
+        return external, state, residual
 
     @property
     def fixed_dofs(self):
@@ -252,8 +335,6 @@ class UpdatedLagrangianNewtonSolver:
 
     def _solve_load_factor(self, u, λ, load_step, hist):
         """Newton iterations for one fixed load factor ``lambda``."""
-        # f_ext(lambda) = lambda f_ref
-        f_ext = λ*self.reference_external_force
         dof_f = self.constraints.free_dofs
         dof_c = self.constraints.fixed_dofs
         u_c = self.constraints.prescribed.values_at(λ)
@@ -264,20 +345,15 @@ class UpdatedLagrangianNewtonSolver:
         u = u_vec.reshape(u.shape)
 
         for iteration in range(self.options.maximum_iterations+1):
-            # R(u_n) = f_int(u_n) - f_ext(lambda)
-            state = self.assembler.assemble(
-                u, external_force=f_ext,
-                need_tangent=False)
-            R = state.residual.copy()
-
-            # R_total = R + alpha_p C.T (C u_n - u_bar)
-            if pen is not None:
-                R += pen.residual(u.ravel(), λ)
+            # R(u_n) = f_int(u_n) + R_penalty - f_ext(u_n, lambda).
+            # The same helper is deliberately used by Newton and Armijo so a
+            # follower direction is never frozen at an accepted state.
+            external, state, R = self._residual_state(u, λ, need_tangent=False)
 
             # R_f = R_total[free]
             R_f = R[dof_f]
             norm_R = float(np.linalg.norm(R_f))
-            scale_f = max(1.0, float(np.linalg.norm(f_ext[dof_f])))
+            scale_f = max(1.0, float(np.linalg.norm(external.force[dof_f])))
             rel_R = norm_R/scale_f
 
             # ||R_f|| / max(||f_f||, 1) <= residual_tolerance
@@ -297,34 +373,50 @@ class UpdatedLagrangianNewtonSolver:
                     load_step, λ, iteration, norm_R, rel_R,
                     state.minimum_jacobian, False))
 
-            # K_T(u_n) = dR/du
-            state_K = self.assembler.assemble(
-                u, external_force=f_ext,
-                need_tangent=True)
-            K_T = state_K.tangent
-
-            # K = K_T + alpha_p C.T C
-            K = K_T if pen is None else K_T+pen.tangent
+            # K = K_internal + K_penalty - d f_ext / d c.
+            external_K, state_K, _ = self._residual_state(
+                u, λ, need_tangent=True)
+            # Assemblers are allowed to reuse their tangent buffer between
+            # calls; take ownership before adding the load and penalty terms.
+            K = state_K.tangent.tocsr().copy()
+            if pen is not None:
+                K = K + pen.tangent
+            if external_K.tangent is not None:
+                K = K - external_K.tangent
 
             # K_ff Delta u_f = -R_f
             K_ff = K.tocsr()[dof_f][:, dof_f]
             sys = AlgebraicSystem(K_ff, -R_f)
-            alg = self.linear_solver.solve(sys)
+            try:
+                alg = self.linear_solver.solve(sys)
+            except (RuntimeError, ValueError, np.linalg.LinAlgError) as error:
+                raise ULNewtonConvergenceError(
+                    f"linearized solve failed at load step {load_step}, "
+                    f"iteration {iteration}: {error}", tuple(hist)) from error
             if not isinstance(alg, AlgebraicSolveResult):
                 raise TypeError(
                     "linear_solver.solve must return an AlgebraicSolveResult")
             if not alg.converged:
-                raise RuntimeError(
+                raise ULNewtonConvergenceError(
                     "linearized system did not converge: relative residual="
-                    f"{alg.relative_residual:.6e}")
+                    f"{alg.relative_residual:.6e}", tuple(hist))
             Δu = np.asarray(alg.solution, dtype=float).reshape(-1)
             if Δu.shape != (dof_f.size,) or not np.all(np.isfinite(Δu)):
-                raise RuntimeError("linearized updated-Lagrangian system is singular")
-            scale_u = max(1.0, float(np.linalg.norm(u.ravel()[dof_f])))
-            rel_Δu = float(np.linalg.norm(Δu))/scale_u
+                raise ULNewtonConvergenceError(
+                    "linearized updated-Lagrangian system is singular",
+                    tuple(hist))
+            # Keep the correction norm in physical coefficient units.  The
+            # benchmark may derive a relative diagnostic from this value, but
+            # the solver record must retain the raw Newton correction so that
+            # line-search scaling is auditable.
+            correction_norm = float(np.linalg.norm(Δu))
 
             # alpha_n = Armijo(u_n, Delta u_f)
-            α = self._line_search(u, Δu, λ, norm_R)
+            try:
+                α = self._line_search(u, Δu, λ, norm_R)
+            except RuntimeError as error:
+                raise ULNewtonConvergenceError(
+                    str(error), tuple(hist)) from error
 
             # u_{f,n+1} = u_{f,n} + alpha_n Delta u_f; u_c = u_bar
             u_vec = u.ravel().copy()
@@ -334,12 +426,13 @@ class UpdatedLagrangianNewtonSolver:
 
             self._record_iteration(hist, ULNewtonIteration(
                 load_step, λ, iteration, norm_R,
-                rel_R, rel_Δu, α,
+                rel_R, correction_norm, α,
                 state.minimum_jacobian))
-        raise RuntimeError(
+        raise ULNewtonConvergenceError(
             f"updated-Lagrangian Newton solve did not converge at load step "
             f"{load_step} (factor={λ:g}); residual={norm_R:.6e}, "
-            f"relative={rel_R:.6e}, minimum J={state.minimum_jacobian:.6e}")
+            f"relative={rel_R:.6e}, minimum J={state.minimum_jacobian:.6e}",
+            tuple(hist))
 
     def _line_search(self, u, Δu, λ, norm_R0):
         """Armijo backtracking on the free residual norm.
@@ -348,7 +441,6 @@ class UpdatedLagrangianNewtonSolver:
         ||R_free(u)||``; trial states that produce an invalid configuration
         (``det(F) <= 0``) are rejected and halved.
         """
-        f_ext = λ*self.reference_external_force
         dof_f = self.constraints.free_dofs
         dof_c = self.constraints.fixed_dofs
         u_c = self.constraints.prescribed.values_at(λ)
@@ -361,15 +453,11 @@ class UpdatedLagrangianNewtonSolver:
             u_trial_vec[dof_c] = u_c
             u_trial = u_trial_vec.reshape(u.shape)
             try:
-                state = self.assembler.assemble(
-                    u_trial, external_force=f_ext,
-                    need_tangent=False)
+                _, state, R = self._residual_state(
+                    u_trial, λ, need_tangent=False)
             except (ValueError, np.linalg.LinAlgError):
                 α *= self.options.line_search_reduction
                 continue
-            R = state.residual.copy()
-            if pen is not None:
-                R += pen.residual(u_trial_vec, λ)
             R_f = R[dof_f]
             norm_R = float(np.linalg.norm(R_f))
             if norm_R <= (

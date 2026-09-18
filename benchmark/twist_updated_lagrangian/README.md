@@ -45,6 +45,75 @@ Each case writes punch-compatible nodal and integration fields, `summary.json`,
 `newton_history.csv`, `torque_twist_history.csv`, VTU fields, and deformed
 surface clouds below `result/`.
 
+## Torque-controlled torsion
+
+`main/run_twist_torque.py` is the load-controlled companion of
+`main/run_twist.py`.  The geometry, material, discretization, RKPM
+approximation, Taichi assembly, Pardiso solve, boundary enforcement, and
+post-processing are identical; only the load case and the continuation
+strategy change.  The bottom face is clamped by `--boundary-enforcement`,
+which is `direct` by default (the clamped coefficient DOFs are eliminated) and
+`rkpm_penalty` when the reconstructed nodal Dirichlet surface should be
+enforced through a penalty instead:
+
+- the bottom face stays fully fixed;
+- the top face is traction free (no prescribed rotation);
+- a tangential traction is applied to the top-face nodes whose resultant is a
+  pure torque about `z`.
+
+The torque is applied as a **follower** moment.  At the start of every
+continuation step the tangential pattern is re-oriented from the current
+top-face rotation, so the applied resultant moment stays equal to the requested
+torque instead of decaying as the dead-load moment `T cos(theta)`.  With
+`--torque-mode dead` the reference tangential pattern is instead kept fixed in
+space.
+
+The nonlinear continuation method is selected explicitly with
+`--nonlinear-strategy`.  The default `arc_length` strategy uses only
+`UpdatedLagrangianArcLengthSolver`; `newton` uses only fixed-load Newton
+increments.  A failed increment is reduced and retried with the same method.
+There is no cross-method fallback or separate finish phase.
+
+The `CASE DEFINITION` block near the start of `main/run_twist_torque.py`
+collects the active mesh, method, torque, RKPM approximation, boundary
+conditions, solvers, and output switch.  In particular, `HORIZON_FACTOR`
+sets the support radius as a multiple of the maximum nodal spacing, and
+`BASIS_ORDER` selects a complete linear (`1`) or quadratic (`2`) basis.  The
+same choices can be overridden from the command line.  A quadratic basis has
+more terms and therefore generally needs a larger influence domain; for the
+default `3x3x5` mesh, `2.5` is a working horizon factor.
+
+```bash
+venv/bin/python benchmark/twist_updated_lagrangian/run_twist_torque_ul.py \
+  --method NSRKPMDEV \
+  --mesh benchmark/twist_updated_lagrangian/msh/twist_tet4_nonuniform_5x5x30.msh \
+  --torque 200 \
+  --basis-order 2 \
+  --horizon-factor 2.5
+```
+
+Because the follower direction is refreshed only once per continuation step, a
+load step must stay small enough that the re-orientation between two steps is a
+minor perturbation.  The torque-stepping controls (`0.01` initial, `0.02`
+maximum) are deliberately tighter than the displacement-driven defaults for
+that reason.
+
+Each case writes `torque_twist_history.csv` with the applied torque, the
+measured twist angle, the current and reference clamp reaction moments, the
+strain energy, and the Jacobian range, plus the same `summary.json`,
+`newton_history.csv`, `fields.npz`, and VTU series as the displacement-driven
+run.  The VTU time coordinate is the measured twist angle in degrees.
+
+Load control cannot pass a limit point, whereas the displacement-driven run can
+follow the branch through one.  On the default mesh the load-controlled
+equilibrium branch of `NSRKPMDEV` stops near `210 N*mm` / `91 deg`, where no
+further equilibrium can be found, while the displacement-driven branch
+continues monotonically to `720 deg`.  If no equilibrium is found at some
+torque the run stops there, keeps every accepted state, and reports
+`stopped_before_target` in `summary.json`; the last accepted row of
+`torque_twist_history.csv` is then the numerical load-control limit of the
+selected method.
+
 ## Mesh generation
 
 The checked-in `.msh` inputs are generated with the Gmsh Python API:
@@ -65,9 +134,12 @@ mesh constraints.
 the angular increment. The reported numerical limit is the last accepted
 angle only after an increment of `0.25` degree also fails. Consequently, the
 reported interval `[last_converged_angle, first_failed_angle]` has a default
-width of at most `0.25` degree. If every step converges through the configured
-maximum angle, the status is `angle_cap_reached`; that angle is not claimed as
-a limit.
+width of at most `0.25` degree. The search has no configured maximum angle: it
+keeps increasing the prescribed rotation until the minimum-increment trial
+fails. For every trial segment, the trial target angle is used as a temporary
+reference so that the Newton solver always receives a target load factor of
+one; this normalization does not stop or cap the physical rotation. The
+360-degree reference retained in saved histories is only an output scale.
 
 A trial is considered normally converged only when all of these checks pass:
 
@@ -76,8 +148,17 @@ A trial is considered normally converged only when all of these checks pass:
 - Armijo line search finds a step length of at least `1e-7`;
 - displacement, stress, pressure, and energy are finite;
 - the minimum deformation Jacobian is at least `1e-6`;
-- reconstructed clamp error is at most
-  `max(1e-4 mm, 1e-3 * prescribed-displacement scale)`.
+- in the default `direct` mode, prescribed coefficient error is at most
+  `max(1e-4 mm, 1e-3 * prescribed-displacement scale)`; reconstructed
+  top/bottom displacement error is still recorded as a diagnostic;
+- in `penalty` mode, the same tolerance is applied to the reconstructed
+  top/bottom displacement constraint error.
+
+The first trial increment is `0.25` degree. Accepted steps with at most five
+Newton corrections and minimum line-search length at least `0.5` grow by
+`1.25`; steps with at most ten corrections and minimum line-search length at
+least `0.125` are held; harder steps shrink by `0.75`. A rejected step is
+retried at half its increment.
 
 The standard `5x5x30` search is:
 
@@ -85,8 +166,8 @@ The standard `5x5x30` search is:
 venv/bin/python benchmark/twist_updated_lagrangian/run_twist_limit_search.py \
   --mesh benchmark/twist_updated_lagrangian/msh/twist_tet4_uniform_5x5x30.msh \
   --methods NIRKPM NSRKPM NSRKPMDEV \
-  --maximum-angle 720 \
-  --initial-angle-increment 9 \
+  --initial-angle-increment 0.25 \
+  --boundary-enforcement direct \
   --minimum-angle-increment 0.25
 ```
 

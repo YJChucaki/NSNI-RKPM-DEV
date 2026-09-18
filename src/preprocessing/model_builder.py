@@ -10,7 +10,7 @@ import numpy as np
 from core.conditions import BoundaryCondition
 from core.loads import Load
 from core.model import ComputationalModel
-from integration.nodal import NodalIntegrationData
+from integration.base import IntegrationScheme
 from .mesh import MeshData
 from .point_cloud import PointCloud
 
@@ -20,7 +20,7 @@ def build_model(
         *,
         surface_sets: Mapping[str, np.ndarray] | None = None,
         nodal_weights: np.ndarray | None = None,
-        integration_data: NodalIntegrationData | None = None,
+        integration_data: IntegrationScheme | None = None,
         boundary_conditions: Sequence[BoundaryCondition] = (),
         loads: Sequence[Load] = (),
         metadata: Mapping[str, Any] | None = None,

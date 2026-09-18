@@ -51,6 +51,10 @@ from scipy.sparse import coo_matrix, csr_matrix
 
 from approximation.meshfree.geometry import RkpmApproximationData
 from core.model import ComputationalModel
+from integration.quadrature import (
+    resolve_quadrature,
+    validate_quadrature_evaluation,
+)
 from formulations.hyperelastic.kinematics import (
     b_green_3d,
     b_green_plane_strain,
@@ -114,17 +118,26 @@ class TotalLagrangianRKPMAssembler:
             raise ValueError("higher_tangent_step must be positive")
         if stabilization_mode not in ("none", "full", "isochoric"):
             raise ValueError("stabilization_mode must be none, full, or isochoric")
+        quadrature = resolve_quadrature(model.nodes, model.integration_data)
+        validate_quadrature_evaluation(approximation, quadrature)
+        if (not quadrature.is_nodal and stabilization_scale > 0.0
+                and stabilization_mode != "none"):
+            raise ValueError(
+                "Taylor stabilization requires nodal integration; "
+                "background-cell Gauss quadrature must use "
+                "stabilization_scale=0 or stabilization_mode='none'")
         self.model = model
+        self.quadrature = quadrature
         self.approximation = approximation
         self.dimension = model.dimension
+        self.num_points = quadrature.point_count
         self.supports = [np.asarray(item, dtype=int) for item in approximation.supports]
         self.gradients = [np.asarray(item, dtype=float) for item in approximation.gradients]
         self.hessians = [np.asarray(item, dtype=float) for item in approximation.hessians]
-        integration = model.integration_data
-        self.integration_indices = integration.indices.copy()
-        self.integration_volume = integration.volumes.copy()
-        self.integration_first_moment = integration.first_moments.copy()
-        self.integration_second_moment = integration.second_moments.copy()
+        self.integration_indices = quadrature.active.copy()
+        self.integration_volume = quadrature.weights.copy()
+        self.integration_first_moment = quadrature.first_moments.copy()
+        self.integration_second_moment = quadrature.second_moments.copy()
         self.material = material
         self.stabilization_scale = float(stabilization_scale)
         self.higher_tangent_step = float(higher_tangent_step)
@@ -133,16 +146,18 @@ class TotalLagrangianRKPMAssembler:
         self.num_dofs = self.dimension*self.num_nodes
         self._validate_geometry()
         self.model_external_force = assemble_model_body_force(
-            model, approximation)
+            model, approximation, quadrature)
 
     def _validate_geometry(self):
-        if len(self.supports) != self.num_nodes:
-            raise ValueError("approximation must have one evaluation per model node")
-        if len(self.gradients) != self.num_nodes or len(self.hessians) != self.num_nodes:
+        if len(self.supports) != self.num_points:
+            raise ValueError(
+                "approximation must have one evaluation per integration point")
+        if (len(self.gradients) != self.num_points
+                or len(self.hessians) != self.num_points):
             raise ValueError("support, grad_φ_I and Hessian lists must have equal length")
-        expected_first = (self.num_nodes, self.dimension)
-        expected_second = (self.num_nodes, self.dimension, self.dimension)
-        if self.integration_volume.shape != (self.num_nodes,):
+        expected_first = (self.num_points, self.dimension)
+        expected_second = (self.num_points, self.dimension, self.dimension)
+        if self.integration_volume.shape != (self.num_points,):
             raise ValueError("integration_volume has an invalid shape")
         if self.integration_first_moment.shape != expected_first:
             raise ValueError("integration_first_moment has an invalid shape")
@@ -204,6 +219,9 @@ class TotalLagrangianRKPMAssembler:
             m1 = self.integration_first_moment[node]
             m2 = self.integration_second_moment[node]
 
+            # Kinematics at X_I:
+            # F = I + sum_A u_A (x) Grad(phi_A),
+            # F_,a = sum_A u_A (x) Grad(phi_A)_,a.
             F = deformation_gradient(u_I, grad_φ_I)
             grad_F = deformation_gradient_gradient(u_I, hess_φ_I)
             if self.dimension == 2:
@@ -238,6 +256,7 @@ class TotalLagrangianRKPMAssembler:
                 grad_e_GL = np.array([strain_to_voigt(item) for item in grad_E_GL])
 
             J_min = min(J_min, resp.jacobian)
+            # Pi_int = sum_I V_I Psi(F_I): stored strain energy.
             W += V_I*resp.energy
             # The stabilization channel: full material resp (NSRKPM) or
             # isochoric-only resp (NSRKPMDEV); "none" disables the terms.
@@ -247,7 +266,8 @@ class TotalLagrangianRKPMAssembler:
             else:
                 S_stab = S_iso
                 D_stab = D_iso
-            # S_,a = dS/dE : E_,a  (S grad_φ_I used by the Taylor terms)
+            # S_,a = (dS/dE):E_,a = D:E_,a (stress derivative used by
+            # the Taylor terms).
             grad_S_stab = grad_e_GL @ D_stab.T
             # Standard direct-nodal-integration internal force  f = omega B^T S
             f_I = V_I*(B.T @ S)

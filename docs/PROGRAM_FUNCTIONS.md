@@ -18,9 +18,11 @@ NSNI-RKPM-DEV 用于实现和比较下列再生核粒子法（RKPM）离散：
 体积能的 UL Cook membrane。两者的投影对象、残量和切线不同，不应共享参数。
 
 结果职责已分层：`src/postprocessing/fields.py` 和 `metrics.py` 只提供公共场恢复、
-位移模、压力、L2/RMS 与收敛率统计；历史二维 TXT 写出使用
-`src/data_io/legacy_text.py`。PNG/Matplotlib 绘图属于各 `benchmark` 算例，旧的
-`postprocessing.legacy_2d` 导入仅是兼容薄包装器，不应作为新代码入口。
+位移模、压力、L2/RMS 与收敛率统计；VTK/VTU 写出位于 `src/data_io/vtk.py`。
+PNG/Matplotlib 绘图属于各 `benchmark` 算例。旧二维 TXT 与 `QSsolver2D` 接口已删除。
+
+PD 采用 `ComputationalModel -> PD/CPDGL/NSCPD/BAPD -> 对应 Assembler ->
+LinearAnalysis` 的 typed 流程；边界条件使用直接节点系数约束。
 
 当前支持：
 
@@ -79,56 +81,14 @@ venv/bin/python benchmark/sin-cos/main/run_sin_cos.py
 该算例只接受 Gmsh `.msh` 文件，并按 `CaseConfig -> run_case -> CaseResult`
 的新流程验证分片统一、梯度、Hessian、误差收敛和三种基线稳定化策略。
 
-### 3.2 二维线弹性悬臂梁
+### 3.2 已退出支持的二维旧 runner
 
-```bash
-venv/bin/python benchmark/cantilever/nsni_pd_run_cantilever.py \
-  --methods NSRKPMDEV_PPS --levels 0 1 2 3 \
-  --nu 0.4999 --mesh-type uniform
-venv/bin/python benchmark/cantilever/analyze_cantilever_convergence.py \
-  --nu 0.4999 --mesh-type uniform
-venv/bin/python benchmark/cantilever/plot_cantilever_contours.py \
-  --level 3 --nu 0.4999 --mesh-type uniform
-```
+旧 cantilever、driven-cavity 和 patch-test runner 直接构造
+`NIRKPM/NSRKPM/NSRKPMDEV` 状态类，随 `QSsolver2D` 删除后不再作为可执行入口。
+既有结果目录可继续用于只读对照。对应数值性质由 typed sin-cos 流程、
+`tests/test_rkpm2d.py`、`tests/test_analysis.py` 和 `tests/test_peridynamics.py` 覆盖。
 
-默认方法列表为 `NIRKPM`、`NSRKPM`、`NSRKPMDEV` 和
-`NSRKPMDEV_PPS`；cantilever 汇总和图件不包含 `NSRKPMstab`。当前
-`nu=0.4999` 均匀网格实测中，PPS 位移相对 L2 误差拟合阶为 `1.9780`，四级
-误差相对原 `NSRKPMDEV` 均降低约 `95.93%`；压力 L2 拟合阶为 `1.8032`，
-与原方法 `1.8011` 基本相同。
-
-导出四级位移和压力 VTK：
-
-```bash
-venv/bin/python -m data_io.vtk \
-  --case cantilever --methods NSRKPMDEV_PPS \
-  --mesh-type uniform --levels 0 1 2 3 \
-  --basis-order linear --ghost-layer false --nu 0.4999 \
-  --output-dir benchmark/cantilever/vtk/NSRKPMDEV_PPS_nu0.4999
-```
-
-每个 VTK 是参考坐标下的 `STRUCTURED_GRID`，包含 `displacement`、
-`displacement_magnitude` 和 `hydrostatic_pressure`。
-
-### 3.3 驱动腔
-
-```bash
-venv/bin/python benchmark/driven-cavity/nirkpm_driven_cavity.py
-venv/bin/python benchmark/driven-cavity/nsrkpm_driven_cavity.py
-venv/bin/python benchmark/driven-cavity/nsrkpmdev_driven_cavity.py
-```
-
-用于检查 RKPM 非插值边界约束和近不可压缩压力响应。
-
-### 3.4 Patch Test
-
-```bash
-venv/bin/python benchmark/patch-test/nsrkpmdev_patch_test.py --degree 1 --strict
-```
-
-`--strict` 会在再现、残量或求解误差超限时返回失败状态，适合维护后的快速数值验收。
-
-### 3.5 三维不可压缩块
+### 3.3 三维不可压缩块
 
 ```bash
 venv/bin/python benchmark/incompressible-block-3d/validate_rkpm3d.py
@@ -140,21 +100,16 @@ venv/bin/python benchmark/incompressible-block-3d/run_full_block3d.py
 
 ## 4. Total-Lagrangian 超弹性
 
-原 TL 实现继续保留：
+TL 公共材料、运动学、装配和 Newton 核心继续保留：
 
 ```text
 src/formulations/hyperelastic/
-benchmark/cantilever_hyperelastic/
-benchmark/cook_membrane_hyperelastic/
 benchmark/punch_hyperelastic/
 ```
 
-例如 TL Cook membrane：
-
-```bash
-venv/bin/python benchmark/cook_membrane_hyperelastic/run_cook_membrane.py \
-  --resolutions 4,8,16
-```
+依赖旧 `NSRKPMDEV/QSsolver2D` 构造器的二维 TL cantilever 与 Cook runner 已退出
+支持范围；保留的历史结果仍可用于对照，但这些脚本不再作为可执行入口。新增二维
+TL 算例应直接构造 `ComputationalModel` 与 `RkpmApproximationData`。
 
 维护 UL 程序时不要修改这些文件来“同步公式”；TL 和 UL 的弱式、应力度量和切线构造不同。
 

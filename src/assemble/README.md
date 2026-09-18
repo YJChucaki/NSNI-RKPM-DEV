@@ -11,5 +11,5 @@
 - `poisson.py`：标量泊松方程 DNI、Taylor 稳定化、Gauss 刚度和源项；
 - `numba_punch.py`：Updated-Lagrangian 三维 Punch 的 Numba 积分点内核。
 
-新算例应直接从相应子包导入。`formulations/*/assembly.py` 和
-`acceleration/numba/punch_assembly.py` 仅保留旧导入路径的兼容转发。
+装配器与结果类型应从 `assemble` 或相应子模块导入；`formulations` 只提供运动学。
+Numba 内核统一从 `assemble.numba_punch` 导入，旧路径兼容转发已删除。

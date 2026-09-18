@@ -21,9 +21,6 @@ test = ["pytest"]
 [tool.setuptools.packages.find]
 where = ["src"]
 
-[tool.setuptools]
-py-modules = ["hyperelastic", "updated_lagrangian"]
-
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests", "benchmark/sin-cos"]

@@ -1,10 +1,18 @@
-"""Numba-parallel integration-ip kernel for 3-D UL hyperelastic assembly.
+r"""Numba-parallel integration-ip kernel for 3-D UL hyperelastic assembly.
 
 The kernel deliberately targets ``UpdatedLagrangianPunchNeoHookean`` and
 three-dimensional kinematics.  Geometry is supplied in padded contiguous
 arrays; integration points are evaluated independently with ``prange`` into
 chunk-local buffers, then a compiled serial reduction scatters those buffers
 into the reusable global f_I and BSR K_I arrays without races.
+
+The kernel implements the same spatial weak form as the Python reference:
+
+``f_int,I = V_I J_I (A_I:sigma_I)``
+``          + gamma V_I J_I M_I,ab (A_stab,I,a:sigma_stab,I,b)``,
+
+with ``K_I=partial(f_int,I)/partial(d_I)``.  Detailed linearization identities
+remain in :mod:`assemble.updated_lagrangian` to keep one derivation authoritative.
 """
 
 from __future__ import annotations
@@ -148,6 +156,7 @@ if AVAILABLE:
                         A_stab[dof, direction] = _dev(
                             grad_A[dof, direction])
 
+        # Standard spatial force: f_q = V_I J (A_q:sigma).
         q0 = np.zeros(n_dof)
         for dof in range(n_dof):
             q0[dof] = np.sum(A[dof]*σ)
@@ -200,6 +209,7 @@ if AVAILABLE:
                             M_I[first, second]
                             * np.sum(A_stab[dof, first]
                                      * grad_σ_stab[second]))
+                # Taylor force: gamma V_I J M_ab(A_stab,q,a:sigma_stab,b).
                 f_I[dof] += (
                     stabilization_scale*V_I*J*contraction)
 
@@ -229,6 +239,8 @@ if AVAILABLE:
             dA = np.empty_like(A)
             for dof in range(n_dof):
                 dA[dof] = -A[dof] @ L
+                # delta[V J(A:sigma)] = V J[
+                # tr(L)(A:sigma) + delta(A):sigma + A:delta(sigma)].
                 K_I[dof, column_dof] = V_I*J*(
                     tr_L*q0[dof]
                     +np.sum(dA[dof]*σ)
@@ -432,6 +444,8 @@ if AVAILABLE:
 def set_num_threads(count: int) -> int:
     if not AVAILABLE:
         raise RuntimeError("Numba is not installed")
+    if int(count) == 0:
+        count = numba.config.NUMBA_NUM_THREADS
     actual = min(int(count), int(numba.config.NUMBA_NUM_THREADS))
     numba.set_num_threads(actual)
     return actual

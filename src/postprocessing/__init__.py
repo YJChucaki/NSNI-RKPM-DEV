@@ -1,8 +1,8 @@
 """Reusable field recovery and numerical statistics.
 
 Plotting and file formats are intentionally kept out of this package's public
-namespace.  Historical imports remain available from ``postprocessing.legacy_2d``
-as thin compatibility wrappers.
+namespace.  Benchmark-specific plotting and output remain outside this
+reusable package.
 """
 
 from .fields import (
@@ -10,10 +10,11 @@ from .fields import (
     hydrostatic_pressure,
     recover_field,
     recover_field_gradient,
+    von_mises_from_voigt,
 )
 from .metrics import (
     convergence_rate,
-    displacement_error_metrics,
+    field_error_metrics,
     l2_error,
     l2_norm,
     relative_l2_error,
@@ -23,8 +24,8 @@ from .metrics import (
 
 __all__ = [
     "recover_field", "recover_field_gradient",
-    "displacement_magnitude", "hydrostatic_pressure",
+    "displacement_magnitude", "hydrostatic_pressure", "von_mises_from_voigt",
     "l2_norm", "rms", "l2_error", "rms_error", "relative_l2_error",
     "convergence_rate",
-    "displacement_error_metrics",
+    "field_error_metrics",
 ]

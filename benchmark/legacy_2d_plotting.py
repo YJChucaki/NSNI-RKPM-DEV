@@ -2,8 +2,8 @@
 
 This module is intentionally outside ``src``: plotting is an example-level
 concern, while the reusable package exposes only field and statistics APIs.
-The legacy wrapper in ``src/postprocessing/legacy_2d.py`` forwards here until
-old benchmark scripts are updated to call their own plotters directly.
+It remains a standalone reader for archived two-dimensional result files;
+no reusable ``src`` module imports it.
 """
 
 from __future__ import annotations

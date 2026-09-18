@@ -7,12 +7,14 @@ import unittest
 import numpy as np
 
 from core import BodyForce, DirichletCondition
-from integration import NodalIntegrationData
+from integration import GaussIntegrationData, NodalIntegrationData
 from preprocessing import (
     CellBlock,
     MeshData,
     PointCloud,
     build_model,
+    gauss_integration_from_mesh,
+    gauss_integration_from_msh,
     mesh_characteristic_spacing,
     nodal_integration_from_mesh,
     radius_supports,
@@ -91,6 +93,70 @@ $EndElements
         self.assertAlmostEqual(float(np.sum(integration.volumes)), 1.0)
         self.assertTrue(np.all(integration.volumes > 0.0))
         self.assertGreater(mesh_characteristic_spacing(mesh), 0.0)
+
+    def test_ascii_gmsh_cells_build_background_gauss_integration(self):
+        msh = """$MeshFormat
+2.2 0 8
+$EndMeshFormat
+$PhysicalNames
+1
+2 1 "domain"
+$EndPhysicalNames
+$Nodes
+4
+10 0 0 0
+20 1 0 0
+30 1 1 0
+40 0 1 0
+$EndNodes
+$Elements
+6
+1 1 2 0 1 10 20
+2 1 2 0 1 20 30
+3 1 2 0 1 30 40
+4 1 2 0 1 40 10
+5 2 2 1 1 10 20 30
+6 2 2 1 1 10 30 40
+$EndElements
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/"square.msh"
+            path.write_text(msh, encoding="utf-8")
+            mesh, integration = gauss_integration_from_msh(
+                path, order=2, cell_set="domain")
+        self.assertIsInstance(integration, GaussIntegrationData)
+        self.assertEqual(len(integration.cells), 2)
+        self.assertEqual(integration.integration_point_count, 6)
+        self.assertAlmostEqual(integration.total_measure, 1.0)
+        np.testing.assert_allclose(
+            np.mean(integration.flatten()[0], axis=0), [0.5, 0.5])
+        np.testing.assert_array_equal(mesh.points, np.array([
+            [0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0],
+        ]))
+
+    def test_quad_and_hexahedron_gauss_measures(self):
+        quad_points = np.array([
+            [0.0, 0.0], [2.0, 0.0], [2.0, 1.0], [0.0, 1.0],
+        ])
+        quad = MeshData(quad_points, (CellBlock("quad", [np.arange(4)]),))
+        self.assertAlmostEqual(
+            gauss_integration_from_mesh(quad, order=2).total_measure, 2.0)
+        independent = gauss_integration_from_mesh(
+            quad, order=2, number_of_nodes=9)
+        self.assertEqual(independent.number_of_nodes, 9)
+        self.assertEqual(independent.background_node_count, 4)
+
+        hex_points = np.array([
+            [0.0, 0.0, 0.0], [2.0, 0.0, 0.0],
+            [2.0, 1.0, 0.0], [0.0, 1.0, 0.0],
+            [0.0, 0.0, 3.0], [2.0, 0.0, 3.0],
+            [2.0, 1.0, 3.0], [0.0, 1.0, 3.0],
+        ])
+        hexahedron = MeshData(
+            hex_points, (CellBlock("hexahedron", [np.arange(8)]),))
+        self.assertAlmostEqual(
+            gauss_integration_from_mesh(hexahedron, order=2).total_measure,
+            6.0)
 
     def test_tetrahedral_median_dual_nodal_integration(self):
         points = np.array([

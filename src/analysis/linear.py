@@ -8,9 +8,11 @@ from dataclasses import dataclass
 import numpy as np
 
 from approximation.base import Approximation
+from approximation.result import ApproximationEvaluation
 from approximation.meshfree.geometry import RkpmApproximationData
 from assemble.result import LinearSystem
 from core.model import ComputationalModel
+from integration.quadrature import resolve_quadrature
 from solvers.constraints import (
     FixedDofConstraints,
     LinearSolveResult,
@@ -25,7 +27,7 @@ from solvers.linear import LinearSystemSolver
 
 
 AssemblyCallable = Callable[
-    [ComputationalModel, RkpmApproximationData], LinearSystem]
+    [ComputationalModel, ApproximationEvaluation], LinearSystem]
 
 
 @dataclass(frozen=True)
@@ -56,7 +58,7 @@ class LinearAnalysisResult:
     """All typed products of one approximation/assembly/solve pipeline."""
 
     model: ComputationalModel
-    approximation: RkpmApproximationData
+    approximation: ApproximationEvaluation
     system: LinearSystem
     solution: LinearSolveResult
     field_dimension: int
@@ -71,9 +73,9 @@ class LinearAnalysisResult:
 class LinearAnalysis:
     """Apply boundary constraints and solve a linear discrete system.
 
-    ``solve`` is the explicit entry point for callers that already computed the
-    RKPM approximation and assembled the system.  ``run`` retains the original
-    callback-based pipeline for compatibility with existing callers.
+    ``solve`` is the explicit entry point for callers that already computed an
+    approximation and assembled the system.  ``run`` provides the same typed
+    approximation/assembly callback pipeline in one call.
     """
 
     def __init__(
@@ -111,15 +113,21 @@ class LinearAnalysis:
         self.evaluation_points = evaluation_points
 
     def run(self) -> LinearAnalysisResult:
-        """Execute the compatibility callback pipeline."""
+        """Evaluate the approximation, assemble, constrain, and solve."""
         if self.approximation_method is None or self.assemble is None:
             raise ValueError(
                 "run requires both an approximation and an assembly callback; "
                 "use solve for an explicitly assembled system")
+        evaluation_points = self.evaluation_points
+        if evaluation_points is None and self.model.integration_data is not None:
+            evaluation_points = resolve_quadrature(
+                self.model.nodes, self.model.integration_data).points
         approximation = self.approximation_method.evaluate(
-            self.model, self.evaluation_points)
-        if not isinstance(approximation, RkpmApproximationData):
-            raise TypeError("linear RKPM analysis requires RkpmApproximationData")
+            self.model, evaluation_points)
+        if (not hasattr(approximation, "evaluation_points")
+                or not hasattr(approximation, "shape_data")):
+            raise TypeError(
+                "approximation evaluation must provide evaluation_points and shape_data")
         system = self.assemble(self.model, approximation)
         if not isinstance(system, LinearSystem):
             raise TypeError("assembly callable must return a LinearSystem")
@@ -127,11 +135,13 @@ class LinearAnalysis:
 
     def solve(
             self,
-            approximation: RkpmApproximationData,
+            approximation: ApproximationEvaluation,
             system: LinearSystem) -> LinearAnalysisResult:
         """Apply model constraints and solve a preassembled linear system."""
-        if not isinstance(approximation, RkpmApproximationData):
-            raise TypeError("linear RKPM analysis requires RkpmApproximationData")
+        if (not hasattr(approximation, "evaluation_points")
+                or not hasattr(approximation, "shape_data")):
+            raise TypeError(
+                "approximation evaluation must provide evaluation_points and shape_data")
         if not isinstance(system, LinearSystem):
             raise TypeError("system must be a LinearSystem")
         field_dimension = (
@@ -154,6 +164,11 @@ class LinearAnalysis:
             )
         elif (enforcement in ("lagrange", "penalty")
               and self.model.boundary_conditions):
+            if not isinstance(approximation, RkpmApproximationData):
+                raise TypeError(
+                    "lagrange and penalty boundary reconstruction currently "
+                    "require RkpmApproximationData; use direct enforcement "
+                    "for nodal PD coefficients")
             if (approximation.evaluation_points.shape != self.model.nodes.shape
                     or not np.allclose(
                         approximation.evaluation_points,

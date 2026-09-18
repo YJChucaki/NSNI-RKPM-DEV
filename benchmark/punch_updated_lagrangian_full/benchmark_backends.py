@@ -32,8 +32,8 @@ sys.path.insert(0, str(CASE_ROOT / "main"))
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
 import run_punch as punch  # noqa: E402
+from import_punch import METHOD_MODES  # noqa: E402
 from assemble import UpdatedLagrangianRKPMAssembler  # noqa: E402
-from materials import UpdatedLagrangianPunchNeoHookean  # noqa: E402
 from solvers import (  # noqa: E402
     AlgebraicSystem,
     LinearSystemSolver,
@@ -76,38 +76,40 @@ def _summary(values: list[float]) -> dict[str, float | list[float]]:
 
 
 def _make_assembler(
-    model, approximation, material, method: str, backend: str, threads: int
+    case, model, approximation, material, method: str, backend: str, threads: int
 ):
-    mode, scale = punch.METHOD_MODES[method]
+    mode, method_scale = METHOD_MODES[method]
     return UpdatedLagrangianRKPMAssembler(
         model,
         approximation,
         material,
         stabilization_mode=mode,
-        stabilization_scale=scale,
-        higher_tangent_step=punch.HIGHER_TANGENT_STEP,
+        stabilization_scale=method_scale * case.stabilization_scale,
+        higher_tangent_step=case.higher_tangent_step,
         assembly_backend=backend,
         assembly_threads=threads,
-        assembly_chunk_size=punch.ASSEMBLY_CHUNK_SIZE,
+        assembly_chunk_size=case.assembly_chunk_size,
     )
 
 
 def benchmark_assembly(
-    config: punch.CaseConfig,
+    config: punch.PunchInput,
+    boundary: punch.PunchBoundaryConditions,
     repeats: int,
     threads: int,
     temporary_path: Path,
 ) -> tuple[dict[str, dict], dict[str, object]]:
     print("[benchmark] building msh33 model and RKPM approximation", flush=True)
-    disc, model = punch.build_punch_model(config)
-    approximation, approximation_nodes = punch.evaluate_rkpm(model, disc, config)
-    constraints, _ = punch.build_constraints(
-        config, model, approximation_nodes, float(np.min(disc.spacing)))
-    unit_force, _, _ = punch.build_unit_pressure_load(
-        model, approximation_nodes, disc, config.external_load_application)
-    material = UpdatedLagrangianPunchNeoHookean(config.μ, config.κ)
+    imported = punch.import_punch(config)
+    setup = punch.apply_boundary_conditions_and_loads(imported, boundary)
+    disc = setup.disc
+    model = setup.model
+    approximation = setup.approx_ip
+    constraints = setup.constraints
+    unit_force = setup.f_unit
+    material = setup.material
     displacement = np.zeros((model.number_of_nodes, 3), dtype=float)
-    external_force = config.pressure * unit_force
+    external_force = unit_force
 
     results: dict[str, dict] = {}
     systems = {}
@@ -118,7 +120,8 @@ def benchmark_assembly(
         for backend in ("numba", "taichi_cpu"):
             print(f"[benchmark] preparing {method}/{backend} assembler", flush=True)
             assembler = _make_assembler(
-                model, approximation, material, method, backend, threads)
+                config, model, approximation, material,
+                method, backend, threads)
             print(
                 f"[benchmark] warming up {method}/{backend} "
                 "(excluded from timing)", flush=True)
@@ -333,17 +336,20 @@ def main() -> None:
     args = parse_args()
     output_dir = args.output_dir.expanduser().resolve()
     config = replace(
-        punch.CaseConfig(),
-        mesh_path=args.mesh.expanduser().resolve(),
-        method="NSRKPMDEV",
-        pressure=1.0,
-        boundary_enforcement="direct",
+        punch.build_case_input(
+            args.mesh.expanduser().resolve(), "NSRKPMDEV"),
+        assembly_backend="python",
+    )
+    boundary = replace(
+        punch.BOUNDARY_CONDITIONS,
+        enforcement="direct",
+        load_application="direct",
     )
     output_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="punch_backend_benchmark_", dir=output_dir) as temporary:
         temporary_path = Path(temporary)
         assembly, metadata = benchmark_assembly(
-            config, args.repeats, args.threads, temporary_path)
+            config, boundary, args.repeats, args.threads, temporary_path)
         # Preserve the expensive assembly timings if a later sparse solve is
         # interrupted.  The final timings.json remains the canonical output.
         (output_dir / "assembly_checkpoint.json").write_text(

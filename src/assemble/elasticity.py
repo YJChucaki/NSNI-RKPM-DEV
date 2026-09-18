@@ -1,4 +1,19 @@
-"""Dimension-independent RKPM assembly for small-strain elasticity."""
+r"""Dimension-independent RKPM assembly for small-strain elasticity.
+
+Mechanical operators
+--------------------
+With ``u_h = sum_A phi_A d_A``, the engineering strain and Cauchy stress are
+``epsilon_h = B d`` and ``sigma_h = D epsilon_h``.  The discrete virtual-work
+equation and direct-nodal-integration (DNI) operators are
+
+``delta(d)^T (K d - f_ext) = 0``,
+``K = sum_I V_I B_I^T D B_I``,
+``f_ext = sum_I V_I N_I^T b_I``.
+
+Here ``V_I`` is the nodal-cell volume, not the RKPM particle weight used to
+construct ``phi``.  Taylor stabilization expands the strain operator inside
+each nodal cell with normalized first and second moments ``m_I`` and ``M_I``.
+"""
 
 from __future__ import annotations
 
@@ -10,6 +25,11 @@ from scipy.sparse import coo_matrix, csr_matrix, diags, eye, kron
 
 from approximation.meshfree.geometry import RkpmApproximationData
 from core.model import ComputationalModel
+from integration.quadrature import (
+    QuadratureData,
+    resolve_quadrature,
+    validate_quadrature_evaluation,
+)
 from .result import LinearSystem
 
 
@@ -45,15 +65,25 @@ class LinearElasticRKPMAssembler:
             raise TypeError("approximation must be RkpmApproximationData")
         if model.integration_data is None:
             raise ValueError("model.integration_data is required for assembly")
-        if len(approximation.supports) != model.number_of_nodes:
-            raise ValueError("approximation must have one evaluation per model node")
+        quadrature = resolve_quadrature(model.nodes, model.integration_data)
+        validate_quadrature_evaluation(approximation, quadrature)
         if gradient_mode not in ("explicit", "implicit"):
             raise ValueError("gradient_mode must be explicit or implicit")
         if stabilization_scale < 0.0 or pressure_projection_scale < 0.0:
             raise ValueError("stabilization scales must be non-negative")
         if pressure_projection_scale > 0.0 and bulk_modulus is None:
             raise ValueError("bulk_modulus is required for pressure projection")
+        if not quadrature.is_nodal:
+            if stabilization_scale > 0.0:
+                raise ValueError(
+                    "Taylor stabilization requires nodal integration; "
+                    "background-cell Gauss quadrature must use "
+                    "stabilization_scale=0")
+            if pressure_projection_scale > 0.0:
+                raise ValueError(
+                    "pressure projection requires nodal integration")
         self.model = model
+        self.quadrature = quadrature
         self.approximation = approximation
         self.material_matrix = np.asarray(material_matrix, dtype=float)
         self.stabilization_material = (
@@ -71,8 +101,7 @@ class LinearElasticRKPMAssembler:
 
     def assemble(self) -> ElasticAssemblyResult:
         """Return stiffness and loads already declared on ``model``."""
-        integration = self.model.integration_data
-        assert integration is not None
+        integration = self.quadrature
         explicit_material = (
             self.stabilization_material
             if self.gradient_mode == "explicit" else None)
@@ -83,8 +112,8 @@ class LinearElasticRKPMAssembler:
             shapes=self.approximation.values,
             gradients=self.approximation.gradients,
             hessians=self.approximation.hessians,
-            integration_indices=integration.indices,
-            integration_volume=integration.volumes,
+            integration_indices=integration.active,
+            integration_volume=integration.weights,
             material_matrix=self.material_matrix,
             body_force=None,
             first_moment=integration.first_moments,
@@ -104,7 +133,7 @@ class LinearElasticRKPMAssembler:
                 implicit_gradients=self.approximation.implicit_gradients,
                 num_nodes=self.model.number_of_nodes,
                 dimension=self.model.dimension,
-                integration_volume=integration.volumes,
+                integration_volume=integration.weights,
                 second_moment=integration.second_moments,
                 material_matrix=self.stabilization_material,
             )
@@ -115,8 +144,8 @@ class LinearElasticRKPMAssembler:
                 gradients=self.approximation.gradients,
                 num_nodes=self.model.number_of_nodes,
                 dimension=self.model.dimension,
-                integration_indices=integration.indices,
-                integration_volume=integration.volumes,
+                integration_indices=integration.active,
+                integration_volume=integration.weights,
                 bulk_modulus=float(self.bulk_modulus),
                 stabilization_scale=self.pressure_projection_scale,
             )
@@ -126,7 +155,7 @@ class LinearElasticRKPMAssembler:
             K = K+proj.stiffness
         K = (0.5*(K+K.T)).tocsr()
         f_ext = assemble_model_body_force(
-            self.model, self.approximation)
+            self.model, self.approximation, self.quadrature)
         return ElasticAssemblyResult(K, f_ext)
 
 
@@ -142,7 +171,12 @@ def strain_displacement_matrices(
         grad_φ_I: np.ndarray,
         hess_φ_I: np.ndarray | None = None,
         dimension: int | None = None) -> tuple[np.ndarray, np.ndarray | None]:
-    """Build engineering-Voigt ``B`` and spatial derivatives ``B_,a``."""
+    r"""Build engineering-Voigt ``B`` and spatial derivatives ``B_,a``.
+
+    For a local coefficient vector ``d_I``,
+    ``epsilon = sym(grad(u_h)) <-> B d_I`` and
+    ``partial_a(epsilon) <-> B_,a d_I``.  Engineering shear strains are used.
+    """
     grad_φ_I = np.asarray(grad_φ_I, dtype=float)
     dimension = grad_φ_I.shape[1] if dimension is None else int(dimension)
     n_I = grad_φ_I.shape[0]
@@ -241,18 +275,41 @@ def assemble_direct_vector_load(
     return force.ravel()
 
 
+def _interpolate_nodal_field(
+        nodal_values: np.ndarray,
+        approximation: RkpmApproximationData,
+        quadrature: QuadratureData) -> np.ndarray:
+    """Sample a nodal density at every integration point with RKPM shapes."""
+    nodal_values = np.asarray(nodal_values, dtype=float)
+    values = np.zeros((quadrature.point_count, nodal_values.shape[1]))
+    for ip in quadrature.active:
+        support = np.asarray(approximation.supports[ip], dtype=int)
+        φ_I = np.asarray(approximation.values[ip], dtype=float)
+        values[ip] = φ_I @ nodal_values[support]
+    return values
+
+
 def assemble_model_body_force(
         model: ComputationalModel,
-        approximation: RkpmApproximationData) -> np.ndarray:
-    """Integrate all :class:`BodyForce` entries owned by a typed model."""
+        approximation: RkpmApproximationData,
+        quadrature: QuadratureData | None = None) -> np.ndarray:
+    r"""Integrate all model body forces as ``f_A=sum_q w_q phi_A(x_q)b(x_q)``.
+
+    For nodal integration the density is read directly from the integration
+    nodes, preserving the historical ``f_A=sum_I V_I phi_A(X_I)b_I``.  For
+    background-cell quadrature the nodal density is first sampled at the
+    integration points with the RKPM shape functions, so a constant body force
+    is reproduced exactly by the partition of unity.
+    """
     if not isinstance(model, ComputationalModel):
         raise TypeError("model must be a ComputationalModel")
     if not isinstance(approximation, RkpmApproximationData):
         raise TypeError("approximation must be RkpmApproximationData")
     if model.integration_data is None:
         raise ValueError("model.integration_data is required for assembly")
-    if len(approximation.supports) != model.number_of_nodes:
-        raise ValueError("approximation must have one evaluation per model node")
+    if quadrature is None:
+        quadrature = resolve_quadrature(model.nodes, model.integration_data)
+    validate_quadrature_evaluation(approximation, quadrature)
     b = np.zeros((model.number_of_nodes, model.dimension))
     for load in model.loads:
         if load.node_set is None:
@@ -262,15 +319,18 @@ def assemble_model_body_force(
         b[indices] += load.values_for(indices.size, model.dimension)
     if not model.loads:
         return np.zeros(model.number_of_nodes*model.dimension)
-    integration = model.integration_data
+    if quadrature.is_nodal:
+        values = b
+    else:
+        values = _interpolate_nodal_field(b, approximation, quadrature)
     return assemble_vector_load(
         model.number_of_nodes,
         model.dimension,
         approximation.supports,
         approximation.values,
-        integration.volumes,
-        b,
-        integration.indices,
+        quadrature.weights,
+        values,
+        quadrature.active,
     )
 
 
@@ -290,7 +350,17 @@ def assemble_rkpm_elasticity(
         second_moment: np.ndarray | None = None,
         stabilization_material: np.ndarray | None = None,
         stabilization_scale: float = 0.0) -> ElasticAssemblyResult:
-    """Assemble DNI elasticity with optional explicit Taylor stabilization."""
+    r"""Assemble DNI elasticity with optional explicit Taylor stabilization.
+
+    The cell operator is ``K_I^0 = V_I B_I^T D B_I``.  With
+    ``B(X_I+r) ~= B_I + r_a B_I,a``, its stabilized contribution is
+
+    ``K_I^stab = gamma V_I [m_a(B_,a^T Ds B + B^T Ds B_,a)``
+    ``                         + M_ab B_,a^T Ds B_,b]``.
+
+    Repeated spatial indices are summed.  ``m`` and ``M`` are normalized cell
+    moments, so the common factor ``V_I`` remains outside the brackets.
+    """
     dimension = int(dimension)
     size = int(num_nodes) * dimension
     D = np.asarray(material_matrix, dtype=float)
@@ -306,10 +376,13 @@ def assemble_rkpm_elasticity(
         B, grad_B = strain_displacement_matrices(
             gradients[ip], hessians[ip], dimension)
         V_I = V[ip]
+        # K_I^0 = V_I B_I^T D B_I: material virtual-work operator.
         K_I = V_I*(B.T @ D @ B)
         if D_stab is not None and stabilization_scale > 0.0:
             if first_moment is None or second_moment is None:
                 raise ValueError("Taylor stabilization requires cell moments")
+            # First Taylor derivative is weighted by m_a; the product of two
+            # strain-operator derivatives is weighted by M_ab.
             K_stab = np.zeros_like(K_I)
             for a in range(dimension):
                 K_stab += first_moment[ip, a] * (
@@ -335,6 +408,7 @@ def assemble_rkpm_elasticity(
 
 
 def _global_strain_operator(supports, gradients, num_nodes, dimension):
+    """Assemble the global kinematic map ``epsilon = B_global d``."""
     rows, columns, values = [], [], []
     strain_size = 3 if dimension == 2 else 6
     for point, support in enumerate(supports):
@@ -352,7 +426,12 @@ def _global_strain_operator(supports, gradients, num_nodes, dimension):
 def assemble_implicit_taylor_stiffness(
         *, supports, gradients, implicit_gradients, num_nodes, dimension,
         integration_volume, second_moment, material_matrix) -> csr_matrix:
-    """Assemble two-stage implicit-gradient NSNI Taylor stiffness."""
+    r"""Assemble two-stage implicit-gradient NSNI Taylor stiffness.
+
+    For direction ``a``, ``G_a`` reconstructs nodal derivatives and
+    ``dB_a = B_global (G_a kron I_dim)``.  The implemented diagonal-moment
+    operator is ``K_stab=sum_a dB_a^T diag(V_I M_I,aa) Ds dB_a``.
+    """
     B_op = _global_strain_operator(
         supports, gradients, num_nodes, dimension)
     I_dim = eye(dimension, format="csr")
@@ -380,7 +459,13 @@ def assemble_pressure_projection_stiffness(
         *, supports, shapes, gradients, num_nodes, dimension,
         integration_indices, integration_volume, bulk_modulus,
         stabilization_scale) -> PressureProjectionResult:
-    """Assemble ``G.T diag(tau V) G``, with ``G=K(I-P)D``."""
+    r"""Assemble pressure-projection stabilization.
+
+    ``epsilon_v=D d`` is the volumetric strain, ``P`` reconstructs its nodal
+    projection, and ``p'=G d`` with ``G=kappa(I-P)D``.  The energy
+    ``1/2 sum_I tau_I V_I (p'_I)^2`` gives
+    ``K_p=G^T diag(tau_I V_I)G``.
+    """
     if bulk_modulus <= 0.0 or not np.isfinite(bulk_modulus):
         raise ValueError("bulk_modulus must be positive and finite")
     shape_rows, shape_columns, shape_values = [], [], []
@@ -401,10 +486,12 @@ def assemble_pressure_projection_stiffness(
     D = coo_matrix(
         (div_values, (div_rows, div_columns)),
         shape=(num_nodes, dimension * num_nodes)).tocsr()
+    # G d = kappa (I-P) div(u_h): unresolved pressure content.
     G = bulk_modulus * (eye(num_nodes, format="csr") - P) @ D
     h2 = np.zeros(num_nodes)
     indices = np.asarray(integration_indices, dtype=int)
     h2[indices] = integration_volume[indices]
     τ = stabilization_scale * h2 / bulk_modulus
+    # Hessian of Pi_stab = 1/2 (Gd)^T diag(tau_I V_I) (Gd).
     K = G.T @ diags(τ * integration_volume) @ G
     return PressureProjectionResult(K.tocsr(), G.tocsr(), τ)

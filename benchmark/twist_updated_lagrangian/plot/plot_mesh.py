@@ -28,11 +28,11 @@ from preprocessing.readers.gmsh import read_msh
 
 
 DEFAULT_MESH = (
-    CASE_ROOT / "msh" / "twist_tet4_nonuniform_5x5x30.msh"
+    CASE_ROOT / "msh" / "twist_tet4_uniform_5x5x30.msh"
 )
 
 DEFAULT_OUTPUT = (
-    CASE_ROOT / "png" / "twist_tet4_nonuniform_5x5x30_nodes.png"
+    CASE_ROOT / "png" / "twist_tet4_uniform_5x5x30_nodes.png"
 )
 
 

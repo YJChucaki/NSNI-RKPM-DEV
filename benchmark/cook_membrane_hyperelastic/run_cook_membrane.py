@@ -11,7 +11,7 @@ import argparse
 import csv
 import sys
 import time
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import matplotlib
@@ -25,7 +25,12 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(ROOT.parent/"src"))
 
-from assemble import total_lagrangian_from_legacy_2d  # noqa: E402
+from approximation.meshfree import RKPM2D, RKPMOptions  # noqa: E402
+from approximation.meshfree.geometry import RkpmApproximationData  # noqa: E402
+from approximation.meshfree.nodal_cells import polygon_moments  # noqa: E402
+from assemble import TotalLagrangianRKPMAssembler  # noqa: E402
+from core import ComputationalModel  # noqa: E402
+from integration import NodalIntegrationData  # noqa: E402
 from materials import ElguedjNeoHookean  # noqa: E402
 from solvers import (  # noqa: E402
     LoadSteppedNewtonSolver,
@@ -33,7 +38,6 @@ from solvers import (  # noqa: E402
     PenaltyConstraints,
 )
 from assemble.elasticity import assemble_vector_load  # noqa: E402
-from approximation.meshfree.nsrkpmdev import NSRKPMDEV  # noqa: E402
 
 
 MU = 80.1938
@@ -52,66 +56,69 @@ def map_reference_coordinates(xi: np.ndarray, eta: np.ndarray) -> np.ndarray:
     return np.column_stack((48.0*xi, 44.0*xi+44.0*eta-28.0*xi*eta))
 
 
-class CookMembraneReference(NSRKPMDEV):
-    """Minimal trapezoidal reference geometry using the existing RKPM kernel."""
+@dataclass(frozen=True)
+class CookMembraneDiscretization:
+    """Typed Cook membrane model and its nodal RKPM evaluation."""
 
-    def __init__(self, nx: int, ny: int, horizon_factor: float = 2.5):
-        if nx < 2 or ny < 2:
-            raise ValueError("nx and ny must both be at least 2")
-        if horizon_factor <= 0:
-            raise ValueError("horizon_factor must be positive")
-        self.nx = int(nx)
-        self.ny = int(ny)
-        self.nDim = 2
-        self.N_order = 1
-        self.influence_function = "B-spline"
-        self.kernel_geometry = "radial"
-        self.dx = 48.0/self.nx
-        self.dy = 44.0/self.ny
-        self.horizon = horizon_factor*max(self.dx, self.dy)
-
-        xi_grid, eta_grid = np.meshgrid(
-            np.linspace(0.0, 1.0, self.nx+1),
-            np.linspace(0.0, 1.0, self.ny+1), indexing="ij")
-        self.parametric_nodes = np.column_stack(
-            (xi_grid.ravel(), eta_grid.ravel()))
-        self.nodes = map_reference_coordinates(
-            self.parametric_nodes[:, 0], self.parametric_nodes[:, 1])
-        self.num_nodes = self.nodes.shape[0]
-        self.integration_node_flag = np.ones(self.num_nodes, dtype=bool)
-        self.integration_node_ind = np.arange(self.num_nodes, dtype=int)
-        self.integration_volume = np.zeros(self.num_nodes)
-        self.integration_first_moment = np.zeros((self.num_nodes, 2))
-        self.integration_second_moment = np.zeros((self.num_nodes, 2, 2))
-        self._compute_structured_nodal_cells()
-        # RKPM moment matrices use particle volumes as quadrature weights.
-        self.vol = self.integration_volume.copy()
-        self.compute_rkpm_shape_functions()
-
-    def _compute_structured_nodal_cells(self) -> None:
-        for node, (xi, eta) in enumerate(self.parametric_nodes):
-            xi0 = max(0.0, xi-0.5/self.nx)
-            xi1 = min(1.0, xi+0.5/self.nx)
-            eta0 = max(0.0, eta-0.5/self.ny)
-            eta1 = min(1.0, eta+0.5/self.ny)
-            corners = np.array([
-                [xi0, eta0], [xi1, eta0],
-                [xi1, eta1], [xi0, eta1],
-            ])
-            polygon = map_reference_coordinates(corners[:, 0], corners[:, 1])
-            area, first, second = self._polygon_moments(
-                polygon, self.nodes[node])
-            if area <= 0.0:
-                raise ValueError(f"invalid Cook membrane nodal cell at {node}")
-            self.integration_volume[node] = area
-            self.integration_first_moment[node] = first
-            self.integration_second_moment[node] = second
+    nx: int
+    ny: int
+    model: ComputationalModel
+    approximation: RkpmApproximationData
 
     def grid_node(self, i: int, j: int) -> int:
         return i*(self.ny+1)+j
 
 
-def boundary_nodes(problem: CookMembraneReference, side: str) -> np.ndarray:
+def build_discretization(
+        nx: int, ny: int,
+        horizon_factor: float = 2.5) -> CookMembraneDiscretization:
+    """Build the trapezoidal reference domain without solver-owned state."""
+    if nx < 2 or ny < 2:
+        raise ValueError("nx and ny must both be at least 2")
+    if horizon_factor <= 0:
+        raise ValueError("horizon_factor must be positive")
+    dx = 48.0/nx
+    dy = 44.0/ny
+    horizon = horizon_factor*max(dx, dy)
+    xi_grid, eta_grid = np.meshgrid(
+        np.linspace(0.0, 1.0, nx+1),
+        np.linspace(0.0, 1.0, ny+1), indexing="ij")
+    parametric_nodes = np.column_stack((xi_grid.ravel(), eta_grid.ravel()))
+    nodes = map_reference_coordinates(
+        parametric_nodes[:, 0], parametric_nodes[:, 1])
+    count = nodes.shape[0]
+    volumes = np.zeros(count)
+    first_moments = np.zeros((count, 2))
+    second_moments = np.zeros((count, 2, 2))
+    for node, (xi, eta) in enumerate(parametric_nodes):
+        xi0 = max(0.0, xi-0.5/nx)
+        xi1 = min(1.0, xi+0.5/nx)
+        eta0 = max(0.0, eta-0.5/ny)
+        eta1 = min(1.0, eta+0.5/ny)
+        corners = np.array([
+            [xi0, eta0], [xi1, eta0],
+            [xi1, eta1], [xi0, eta1],
+        ])
+        polygon = map_reference_coordinates(corners[:, 0], corners[:, 1])
+        area, first, second = polygon_moments(polygon, nodes[node])
+        if area <= 0.0:
+            raise ValueError(f"invalid Cook membrane nodal cell at {node}")
+        volumes[node] = area
+        first_moments[node] = first
+        second_moments[node] = second
+    integration = NodalIntegrationData(
+        np.arange(count), volumes, first_moments, second_moments)
+    model = ComputationalModel(
+        nodes=nodes,
+        nodal_weights=volumes,
+        integration_data=integration,
+    )
+    approximation = RKPM2D(RKPMOptions(
+        horizon=horizon, order=1)).evaluate(model)
+    return CookMembraneDiscretization(nx, ny, model, approximation)
+
+
+def boundary_nodes(problem: CookMembraneDiscretization, side: str) -> np.ndarray:
     if side == "left":
         return np.array([problem.grid_node(0, j) for j in range(problem.ny+1)])
     if side == "right":
@@ -120,7 +127,7 @@ def boundary_nodes(problem: CookMembraneReference, side: str) -> np.ndarray:
     raise ValueError("side must be left or right")
 
 
-def build_clamp_dofs(problem: CookMembraneReference) -> np.ndarray:
+def build_clamp_dofs(problem: CookMembraneDiscretization) -> np.ndarray:
     nodes = boundary_nodes(problem, "left")
     dofs = np.empty(2*nodes.size, dtype=int)
     dofs[0::2] = 2*nodes
@@ -129,14 +136,14 @@ def build_clamp_dofs(problem: CookMembraneReference) -> np.ndarray:
 
 
 def build_clamp_penalty_constraints(
-        problem: CookMembraneReference,
+        problem: CookMembraneDiscretization,
         penalty_parameter: float) -> PenaltyConstraints:
     """Penalize reconstructed ``ux=uy=0`` at all left-boundary particles."""
     nodes = boundary_nodes(problem, "left")
     rows, columns, values = [], [], []
     for boundary_index, node in enumerate(nodes):
-        support = problem.rkpm_supports[node]
-        shape = problem.rkpm_shape[node]
+        support = problem.approximation.supports[node]
+        shape = problem.approximation.values[node]
         for component in range(2):
             row = 2*boundary_index+component
             rows.extend([row]*support.size)
@@ -144,45 +151,47 @@ def build_clamp_penalty_constraints(
             values.extend(shape.tolist())
     matrix = coo_matrix(
         (values, (rows, columns)),
-        shape=(2*nodes.size, 2*problem.num_nodes)).tocsr()
+        shape=(2*nodes.size, 2*problem.model.number_of_nodes)).tocsr()
     return PenaltyConstraints(
         matrix=matrix,
         values=np.zeros(matrix.shape[0]),
         penalty_parameter=penalty_parameter)
 
 
-def build_right_traction(problem: CookMembraneReference, traction: float):
+def build_right_traction(problem: CookMembraneDiscretization, traction: float):
     loaded = boundary_nodes(problem, "right")
-    coordinates = problem.nodes[loaded, 1]
+    coordinates = problem.model.nodes[loaded, 1]
     faces = np.empty(coordinates.size+1)
     faces[0], faces[-1] = 44.0, 60.0
     faces[1:-1] = 0.5*(coordinates[:-1]+coordinates[1:])
     weights = np.diff(faces)
-    load_weights = np.zeros(problem.num_nodes)
-    load_values = np.zeros((problem.num_nodes, 2))
+    load_weights = np.zeros(problem.model.number_of_nodes)
+    load_values = np.zeros((problem.model.number_of_nodes, 2))
     load_weights[loaded] = weights
     load_values[loaded, 1] = traction
     external = assemble_vector_load(
-        problem.num_nodes, 2, problem.rkpm_supports, problem.rkpm_shape,
+        problem.model.number_of_nodes, 2,
+        problem.approximation.supports, problem.approximation.values,
         load_weights, load_values, loaded)
     return external, loaded, float(traction*np.sum(weights))
 
 
 def reconstruct_displacement(problem, coefficients):
-    displacement = np.zeros_like(coefficients)
-    for node in problem.integration_node_ind:
-        displacement[node] = (
-            problem.rkpm_shape[node] @ coefficients[problem.rkpm_supports[node]])
-    return displacement
+    return np.asarray([
+        shape @ coefficients[support]
+        for support, shape in zip(
+            problem.approximation.supports, problem.approximation.values)
+    ])
 
 
 def recover_fields(problem, coefficients, material):
-    jacobian = np.zeros(problem.num_nodes)
-    pressure = np.zeros(problem.num_nodes)
-    cauchy = np.zeros((problem.num_nodes, 3, 3))
-    for node in problem.integration_node_ind:
-        support = problem.rkpm_supports[node]
-        F2 = np.eye(2)+coefficients[support].T @ problem.rkpm_gradient[node]
+    count = problem.model.number_of_nodes
+    jacobian = np.zeros(count)
+    pressure = np.zeros(count)
+    cauchy = np.zeros((count, 3, 3))
+    for node in problem.model.integration_data.indices:
+        support = problem.approximation.supports[node]
+        F2 = np.eye(2)+coefficients[support].T @ problem.approximation.gradients[node]
         F = np.eye(3)
         F[:2, :2] = F2
         response = material.evaluate(F)
@@ -220,7 +229,7 @@ def triangulation_for(problem, coordinates):
 
 
 def plot_displacement(problem, displacement, output: Path) -> None:
-    current = problem.nodes+displacement
+    current = problem.model.nodes+displacement
     triangulation = triangulation_for(problem, current)
     magnitude = np.linalg.norm(displacement, axis=1)
     figure, axes = plt.subplots(1, 3, figsize=(15, 4.8), constrained_layout=True)
@@ -239,7 +248,7 @@ def plot_displacement(problem, displacement, output: Path) -> None:
 
 
 def plot_pressure(problem, displacement, pressure, output: Path) -> None:
-    current = problem.nodes+displacement
+    current = problem.model.nodes+displacement
     triangulation = triangulation_for(problem, current)
     figure, axis = plt.subplots(figsize=(8, 6), constrained_layout=True)
     contour = axis.tricontourf(triangulation, pressure, levels=31, cmap="coolwarm")
@@ -335,12 +344,13 @@ def solve_with_adaptive_load_steps(
 
 def solve_case(arguments, nx: int, ny: int) -> dict:
     start = time.time()
-    problem = CookMembraneReference(nx, ny, arguments.horizon_factor)
+    problem = build_discretization(nx, ny, arguments.horizon_factor)
     material = ElguedjNeoHookean(MU, KAPPA)
     mode, default_scale = METHOD_MODES[arguments.method]
     scale = 0.0 if mode == "none" else arguments.stabilization_scale*default_scale
-    assembler = total_lagrangian_from_legacy_2d(
-        problem, material, stabilization_scale=scale,
+    assembler = TotalLagrangianRKPMAssembler(
+        problem.model, problem.approximation, material,
+        stabilization_scale=scale,
         higher_tangent_step=arguments.higher_tangent_step,
         stabilization_mode=mode)
     if arguments.boundary_enforcement == "direct":
@@ -375,7 +385,7 @@ def solve_case(arguments, nx: int, ny: int) -> dict:
     folder = arguments.output_root/(
         f"{arguments.method}-Cook-{nx}x{ny}-traction{arguments.traction:g}")
     folder.mkdir(parents=True, exist_ok=True)
-    np.savetxt(folder/"nodes.txt", problem.nodes)
+    np.savetxt(folder/"nodes.txt", problem.model.nodes)
     np.savetxt(folder/"disp_coeff.txt", coefficients)
     np.savetxt(folder/"disp.txt", displacement)
     np.savetxt(folder/"jacobian.txt", jacobian)
@@ -392,8 +402,8 @@ def solve_case(arguments, nx: int, ny: int) -> dict:
         "stabilization_scale": scale,
         "nx": nx,
         "ny": ny,
-        "coefficient_nodes": problem.num_nodes,
-        "displacement_dofs": 2*problem.num_nodes,
+        "coefficient_nodes": problem.model.number_of_nodes,
+        "displacement_dofs": 2*problem.model.number_of_nodes,
         "boundary_enforcement": boundary_description,
         "penalty_factor": arguments.penalty_factor,
         "penalty_parameter": penalty_parameter,
@@ -412,10 +422,11 @@ def solve_case(arguments, nx: int, ny: int) -> dict:
         "accepted_load_steps": accepted_steps,
         "rejected_load_steps": rejected_steps,
         "newton_iterations_recorded": len(iterations),
-        "rkpm_partition_error": problem.rkpm_partition_error,
-        "rkpm_linear_reproduction_error": problem.rkpm_linear_reproduction_error,
-        "rkpm_gradient_reproduction_error": problem.rkpm_gradient_reproduction_error,
-        "maximum_rkpm_moment_condition": float(np.max(problem.rkpm_moment_condition)),
+        "rkpm_partition_error": problem.approximation.diagnostics.partition,
+        "rkpm_linear_reproduction_error": problem.approximation.diagnostics.linear,
+        "rkpm_gradient_reproduction_error": problem.approximation.diagnostics.gradient,
+        "maximum_rkpm_moment_condition": float(np.max(
+            problem.approximation.moment_condition)),
         "elapsed_seconds": time.time()-start,
     }
     with (folder/"run_summary.txt").open("w", encoding="utf-8") as stream:

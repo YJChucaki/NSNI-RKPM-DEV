@@ -194,7 +194,6 @@ class TestTwistSrcFramework(unittest.TestCase):
 
     def test_limit_search_stops_after_minimum_increment_failure(self):
         options = limits.LimitSearchOptions(
-            maximum_angle_degrees=1.0,
             initial_increment_degrees=0.25,
             maximum_increment_degrees=0.25,
             minimum_increment_degrees=0.25,
@@ -203,7 +202,7 @@ class TestTwistSrcFramework(unittest.TestCase):
         config = twist.CaseConfig(
             mesh_path=TEST_MESH,
             method="NIRKPM",
-            twist_radians=np.radians(options.maximum_angle_degrees),
+            twist_radians=np.radians(limits.REFERENCE_ANGLE_DEGREES),
             write_load_step_vtk=False,
         )
 
@@ -217,6 +216,8 @@ class TestTwistSrcFramework(unittest.TestCase):
         self.assertEqual(result.first_failed_angle_degrees, 0.25)
         self.assertEqual(result.angular_uncertainty_degrees, 0.25)
         self.assertEqual(result.rejected_trials, 1)
+        self.assertEqual(result.failure_category, "newton")
+        self.assertEqual(result.trials[0].failure_category, "newton")
         self.assertIn("synthetic nonconvergence", result.failure_reason)
         with tempfile.TemporaryDirectory() as directory:
             folder = limits.save_limit_result(
@@ -226,6 +227,148 @@ class TestTwistSrcFramework(unittest.TestCase):
         self.assertEqual(summary["mesh_layout"], "structured")
         self.assertEqual(summary["grid_nx_ny_nz"], [3, 3, 5])
         self.assertEqual(summary["nodes"], 45)
+        self.assertEqual(summary["failure_counts"], {"newton": 1})
+        self.assertEqual(summary["adaptive_policy"]["easy_correction_limit"], 5)
+
+    def test_limit_trial_allows_angles_beyond_reference_rotation(self):
+        options = limits.LimitSearchOptions(write_vtu=False)
+        calls = []
+
+        def fail_segment(trial_setup, _guess, start_factor, target_factor):
+            calls.append((
+                np.degrees(trial_setup.config.twist_radians),
+                start_factor,
+                target_factor,
+            ))
+            raise RuntimeError("synthetic nonconvergence")
+
+        attempt = limits.run_trial(
+            self.setup,
+            np.zeros_like(self.setup.model.nodes),
+            900.0,
+            900.25,
+            options,
+            1,
+            fail_segment,
+        )
+
+        self.assertFalse(attempt.record.accepted)
+        np.testing.assert_allclose(
+            calls,
+            [[900.25, 900.0 / 900.25, 1.0]],
+        )
+
+    def test_limit_trial_does_not_misclassify_configuration_errors(self):
+        options = limits.LimitSearchOptions(write_vtu=False)
+
+        def invalid_segment(*_):
+            raise ValueError("invalid load-factor parameterization")
+
+        with self.assertRaisesRegex(ValueError, "invalid load-factor"):
+            limits.run_trial(
+                self.setup,
+                np.zeros_like(self.setup.model.nodes),
+                360.0,
+                360.25,
+                options,
+                1,
+                invalid_segment,
+            )
+
+    def test_limit_search_can_cross_the_former_angle_cap(self):
+        options = limits.LimitSearchOptions(
+            initial_increment_degrees=250.0,
+            maximum_increment_degrees=250.0,
+            minimum_increment_degrees=250.0,
+            write_vtu=False,
+        )
+
+        def fake_trial(
+                setup, _guess, angle, trial_angle, _options,
+                trial_number, _segment_solver):
+            if trial_angle > 1000.0:
+                return limits.TrialAttempt(limits.TrialRecord(
+                    trial=trial_number,
+                    start_angle_degrees=angle,
+                    target_angle_degrees=trial_angle,
+                    increment_degrees=trial_angle-angle,
+                    accepted=False,
+                    failure_category="newton",
+                    reason="synthetic limit",
+                ))
+            iteration = twist.ULNewtonIteration(
+                load_step=1,
+                load_factor=1.0,
+                iteration=1,
+                residual_norm=0.0,
+                relative_residual=0.0,
+                increment_norm=0.0,
+                step_length=1.0,
+                minimum_jacobian=1.0,
+            )
+            result = limits.ULNewtonResult(
+                np.full_like(setup.model.nodes, trial_angle),
+                (iteration,),
+            )
+            return limits.TrialAttempt(
+                limits.TrialRecord(
+                    trial=trial_number,
+                    start_angle_degrees=angle,
+                    target_angle_degrees=trial_angle,
+                    increment_degrees=trial_angle-angle,
+                    accepted=True,
+                    relative_residual=0.0,
+                    minimum_jacobian=1.0,
+                    maximum_jacobian=1.0,
+                    newton_iterations=1,
+                    newton_corrections=1,
+                    minimum_line_search_step=1.0,
+                ),
+                result,
+            )
+
+        implementation = sys.modules[limits.search_method_limit.__module__]
+        with mock.patch.object(implementation, "run_trial", fake_trial):
+            result = limits.search_method_limit(self.config, options)
+
+        self.assertEqual(result.status, "limit_found")
+        self.assertEqual(result.last_converged_angle_degrees, 1000.0)
+        self.assertEqual(result.first_failed_angle_degrees, 1250.0)
+        self.assertGreater(result.states[-1].load_factor, 1.0)
+
+    def test_limit_search_effort_policy_and_default_boundary(self):
+        options = limits.LimitSearchOptions()
+        self.assertEqual(options.initial_increment_degrees, 0.25)
+        self.assertEqual(
+            limits.argument_parser().parse_args([]).boundary_enforcement,
+            "direct")
+
+        def effort(corrections, minimum_step):
+            return limits.NewtonEffort(
+                corrections=corrections,
+                minimum_step_length=minimum_step,
+                backtracks=int(minimum_step < 1.0))
+
+        self.assertEqual(
+            limits.classify_accepted_step(effort(5, 0.5), options),
+            ("easy", 1.25))
+        self.assertEqual(
+            limits.classify_accepted_step(effort(8, 0.25), options),
+            ("moderate", 1.0))
+        self.assertEqual(
+            limits.classify_accepted_step(effort(11, 0.0625), options),
+            ("difficult", 0.75))
+        self.assertEqual(
+            limits.next_accepted_increment(0.25, effort(3, 1.0), None, options),
+            ("easy", 0.3125))
+        self.assertEqual(
+            limits.next_accepted_increment(0.25, effort(3, 1.0), 0.5, options),
+            ("easy", 0.25))
+        self.assertEqual(
+            limits.TrialFailure("boundary_accuracy", "boundary").category,
+            "boundary_accuracy")
+        self.assertEqual(limits.TrialFailure("jacobian", "J").category,
+                         "jacobian")
 
     def test_stabilized_rotation_uses_taichi_and_pardiso_end_to_end(self):
         config = twist.CaseConfig(

@@ -5,27 +5,6 @@ from __future__ import annotations
 import numpy as np
 
 
-def evaluate_legacy_influence_state(
-        relative_positions: np.ndarray, horizon: float,
-        influence_function: str,
-        ) -> tuple[np.ndarray, np.ndarray]:
-    """Evaluate the legacy bond-state kernel in its original padded layout.
-
-    Unlike RKPM evaluation, self bonds have zero weight; derivatives retain
-    the radial-kernel values used by historical PD formulations.
-    """
-    if influence_function != "B-spline":
-        raise ValueError(
-            "legacy 2-D solvers support the B-spline influence function only.")
-    r = np.asarray(relative_positions, dtype=float)
-    if r.ndim != 3 or r.shape[-1] != 2:
-        raise ValueError("relative_positions must have shape (bonds, nodes, 2)")
-    dims = r.shape[:2]
-    w_I, grad_w_I, _ = radial_bspline(
-        r.reshape(-1, 2), horizon, exclude_origin=True)
-    return w_I.reshape(dims), grad_w_I.reshape(*dims, 2)
-
-
 def cubic_bspline_1d(z: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Return cubic B-spline values and first/two derivatives in ``z``."""
     w = np.zeros_like(z)

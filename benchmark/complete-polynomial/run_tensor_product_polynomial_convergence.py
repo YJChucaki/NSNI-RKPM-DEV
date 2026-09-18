@@ -18,7 +18,7 @@ sys.path.insert(0, str(PROJECT_DIR.parent / "src"))
 sys.path.insert(0, str(SCRIPT_DIR))
 
 from approximation import meshfree as ns
-from postprocessing.metrics import displacement_error_metrics
+from postprocessing.metrics import field_error_metrics
 from data_io.legacy_text import write_legacy_2d_results
 from nsrkpm_run_complete_polynomial import build_bc_polygons
 
@@ -140,7 +140,12 @@ def run_degree(degree: int, args) -> None:
                 args.stabilization_gradient)
             solve_problem(
                 problem, args.boundary_enforcement, penalty_parameter)
-            errors = displacement_error_metrics(problem)
+            indices = np.asarray(problem.integration_node_ind, dtype=int)
+            errors = field_error_metrics(
+                problem.disp_eval[indices], problem.disp_ex[indices],
+                problem.integration_volume[indices],
+                actual_gradient=problem.disp_gradient_eval[indices],
+                expected_gradient=problem.disp_gradient_ex[indices])
             l2_error = errors['l2']
             h1_error = errors['h1']
             rms_error = errors['rms']

@@ -50,6 +50,7 @@ second displacement derivatives through ``P`` without altering DEV Taylor.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 
 import numpy as np
@@ -69,6 +70,10 @@ from materials.updated_lagrangian import (
     UpdatedLagrangianNeoHookean,
     UpdatedLagrangianPunchNeoHookean,
 )
+from integration.quadrature import (
+    resolve_quadrature,
+    validate_quadrature_evaluation,
+)
 from .elasticity import assemble_model_body_force
 from .fbar import (
     FBarDomainSet,
@@ -78,6 +83,43 @@ from .fbar import (
 
 
 ASSEMBLY_BACKENDS = ("python", "numba", "taichi_cpu")
+
+AUTO_ASSEMBLY_THREADS = 0
+"""Sentinel for ``assembly_threads``: use every CPU available to the process."""
+
+
+def available_cpu_count() -> int:
+    """Return the CPUs this process may actually use.
+
+    ``os.cpu_count()`` ignores the scheduler and cgroup restrictions that
+    apply to the current process, so an affinity query is preferred whenever
+    the platform provides one.
+    """
+    if hasattr(os, "sched_getaffinity"):
+        try:
+            available = len(os.sched_getaffinity(0))
+        except OSError:  # pragma: no cover - platform-specific failure
+            available = 0
+        if available > 0:
+            return available
+    return max(1, int(os.cpu_count() or 1))
+
+
+def resolve_assembly_threads(assembly_threads: int) -> int:
+    """Turn an ``assembly_threads`` request into a concrete worker count.
+
+    ``0`` selects every CPU available to the process; a positive value is
+    honoured as-is.  Resolution happens once, at assembler construction, so
+    the value handed to Taichi/Numba is always explicit.
+    """
+    requested = int(assembly_threads)
+    if requested == AUTO_ASSEMBLY_THREADS:
+        return available_cpu_count()
+    if requested < 0:
+        raise ValueError(
+            "assembly_threads must be non-negative "
+            "(0 selects all available CPUs)")
+    return requested
 
 
 @dataclass(frozen=True)
@@ -143,8 +185,10 @@ class UpdatedLagrangianRKPMAssembler:
             raise ValueError(
                 "assembly_backend must be auto, python, numba, taichi_cpu, "
                 "or taichi_cuda")
-        if assembly_threads < 1:
-            raise ValueError("assembly_threads must be positive")
+        if assembly_threads < 0:
+            raise ValueError(
+                "assembly_threads must be non-negative "
+                "(0 selects all available CPUs)")
         if assembly_chunk_size < 1:
             raise ValueError("assembly_chunk_size must be positive")
         if fbar_domains is not None and not isinstance(fbar_domains, FBarDomainSet):
@@ -152,7 +196,25 @@ class UpdatedLagrangianRKPMAssembler:
         if fbar_domains is not None and stabilization_mode == "full":
             raise ValueError(
                 "F-bar requires none or isochoric DEV Taylor stabilization")
+        quadrature = resolve_quadrature(model.nodes, model.integration_data)
+        validate_quadrature_evaluation(approximation, quadrature)
+        if fbar_domains is not None and not quadrature.is_nodal:
+            raise ValueError(
+                "F-bar requires nodal integration with one point per node")
+        if (not quadrature.is_nodal
+                and assembly_backend in ("numba", "taichi_cpu", "taichi_cuda")):
+            raise ValueError(
+                "the numba and Taichi assembly backends require nodal "
+                "integration; use assembly_backend='python' for "
+                "background-cell Gauss quadrature")
+        if (not quadrature.is_nodal and stabilization_scale > 0.0
+                and stabilization_mode != "none"):
+            raise ValueError(
+                "Taylor stabilization requires nodal integration; "
+                "background-cell Gauss quadrature must use "
+                "stabilization_scale=0 or stabilization_mode='none'")
         self.model = model
+        self.quadrature = quadrature
         self.approximation = approximation
         self.supports = [
             np.asarray(item, dtype=int) for item in approximation.supports]
@@ -160,9 +222,8 @@ class UpdatedLagrangianRKPMAssembler:
             np.asarray(item, dtype=float) for item in approximation.gradients]
         self.hessians = [
             np.asarray(item, dtype=float) for item in approximation.hessians]
-        integration = model.integration_data
-        self.integration_volume = integration.volumes.copy()
-        self.centered_second_moment = integration.second_moments.copy()
+        self.integration_volume = quadrature.weights.copy()
+        self.centered_second_moment = quadrature.second_moments.copy()
         self.material = material
         self.fbar_domains = fbar_domains
         self.stabilization_scale = float(stabilization_scale)
@@ -170,17 +231,18 @@ class UpdatedLagrangianRKPMAssembler:
         self.higher_tangent_step = float(higher_tangent_step)
         self.dimension = model.dimension
         self.assembly_backend = assembly_backend
-        self.assembly_threads = int(assembly_threads)
+        self.assembly_threads = resolve_assembly_threads(assembly_threads)
         self.assembly_chunk_size = int(assembly_chunk_size)
         self.num_nodes = model.number_of_nodes
+        self.num_points = quadrature.point_count
         self.num_dofs = self.dimension*self.num_nodes
-        self.integration_indices = integration.indices.copy()
+        self.integration_indices = quadrature.active.copy()
         if self.fbar_domains is not None:
-            if self.fbar_domains.number_of_domains != self.num_nodes:
+            if self.fbar_domains.number_of_domains != self.num_points:
                 raise ValueError(
                     "F-bar must contain one domain per integration point")
             if not np.array_equal(
-                    np.sort(self.integration_indices), np.arange(self.num_nodes)):
+                    np.sort(self.integration_indices), np.arange(self.num_points)):
                 raise ValueError(
                     "F-bar currently requires one active integration point per node")
             for domain in self.fbar_domains.domains:
@@ -206,7 +268,7 @@ class UpdatedLagrangianRKPMAssembler:
                     "F-bar requires an additive material volumetric_response") from error
         self._validate_geometry()
         self.model_external_force = assemble_model_body_force(
-            model, approximation)
+            model, approximation, quadrature)
         self.dof_I = tuple(
             self._local_dofs(support) for support in self.supports)
         self._build_fbar_supports()
@@ -223,7 +285,8 @@ class UpdatedLagrangianRKPMAssembler:
             self.assembly_backend_used = "python"
             return
         common_compiled_geometry = (
-            self.dimension == 3
+            self.quadrature.is_nodal
+            and self.dimension == 3
             and np.array_equal(
                 self.integration_indices, np.arange(self.num_nodes)))
         numba_supported = (
@@ -303,11 +366,11 @@ class UpdatedLagrangianRKPMAssembler:
             [support.size for support in self.supports], dtype=np.int64)
         maximum_support = int(np.max(self.support_sizes))
         self.packed_supports = np.full(
-            (self.num_nodes, maximum_support), -1, dtype=np.int64)
+            (self.num_points, maximum_support), -1, dtype=np.int64)
         self.packed_gradients = np.zeros(
-            (self.num_nodes, maximum_support, 3), dtype=float)
+            (self.num_points, maximum_support, 3), dtype=float)
         self.packed_hessians = np.zeros(
-            (self.num_nodes, maximum_support, 3, 3), dtype=float)
+            (self.num_points, maximum_support, 3, 3), dtype=float)
         for point, support in enumerate(self.supports):
             size = support.size
             self.packed_supports[point, :size] = support
@@ -328,8 +391,8 @@ class UpdatedLagrangianRKPMAssembler:
         """
         block_counts = np.fromiter(
             (support.size*support.size for support in self.supports),
-            dtype=np.int64, count=self.num_nodes)
-        self.local_block_offsets = np.empty(self.num_nodes+1, dtype=np.int64)
+            dtype=np.int64, count=self.num_points)
+        self.local_block_offsets = np.empty(self.num_points+1, dtype=np.int64)
         self.local_block_offsets[0] = 0
         np.cumsum(block_counts, out=self.local_block_offsets[1:])
         total_blocks = int(self.local_block_offsets[-1])
@@ -375,13 +438,15 @@ class UpdatedLagrangianRKPMAssembler:
             shape=(self.num_dofs, self.num_dofs))
 
     def _validate_geometry(self) -> None:
-        if len(self.supports) != self.num_nodes:
-            raise ValueError("approximation must have one evaluation per model node")
-        if len(self.gradients) != self.num_nodes or len(self.hessians) != self.num_nodes:
+        if len(self.supports) != self.num_points:
+            raise ValueError(
+                "approximation must have one evaluation per integration point")
+        if (len(self.gradients) != self.num_points
+                or len(self.hessians) != self.num_points):
             raise ValueError("support, grad_φ_I and Hessian lists must have equal length")
-        if self.integration_volume.shape != (self.num_nodes,):
+        if self.integration_volume.shape != (self.num_points,):
             raise ValueError("integration_volume has an invalid shape")
-        expected_moment = (self.num_nodes, self.dimension, self.dimension)
+        expected_moment = (self.num_points, self.dimension, self.dimension)
         if self.centered_second_moment.shape != expected_moment:
             raise ValueError("centered_second_moment has an invalid shape")
         for point in self.integration_indices:
@@ -514,7 +579,9 @@ class UpdatedLagrangianRKPMAssembler:
 
         # Pass A: raw direct-NSRKPM kinematics for every source cell.  These
         # quantities are shared by several overlapping target domains.
-        source_states = [None]*self.num_nodes
+        # J_C = det(F_C), and a_CA = Grad(phi_A)^T F_C^-1 satisfies
+        # delta(J_C) = J_C a_CA . delta(u_A).
+        source_states = [None]*self.num_points
         for source in self.integration_indices:
             support = self.supports[source]
             F, _ = deformation_kinematics(
@@ -543,6 +610,8 @@ class UpdatedLagrangianRKPMAssembler:
                     domain.source_point_ids, domain.weights)):
                 J, a = source_states[source]
                 positions = local_positions[local_source]
+                # barJ_I = sum_C P_IC J_C,
+                # bar_g_IA = d(barJ_I)/d(u_A) = sum_C P_IC J_C a_CA.
                 bar_g_blocks[positions] += weight*J*a
                 bar_J += weight*J
                 if not need_tangent:
@@ -555,6 +624,7 @@ class UpdatedLagrangianRKPMAssembler:
                         column = slice(
                             self.dimension*position_b,
                             self.dimension*(position_b+1))
+                        # bar_H_IAB = d2(barJ_I)/(du_A du_B).
                         bar_H[row, column] += weight*J*(
                             np.outer(a[local_a], a[local_b])
                             - np.outer(a[local_b], a[local_a]))
@@ -565,10 +635,13 @@ class UpdatedLagrangianRKPMAssembler:
             response = self.material.volumetric_response(bar_J)
             target_volume = self.integration_volume[target]
             bar_g = bar_g_blocks.reshape(-1)
+            # Pi_vol,I = V_I U(barJ_I), hence
+            # R_vol,I = V_I U'(barJ_I) bar_g_I.
             force[dofs] += target_volume*response.pressure*bar_g
             energy += target_volume*response.energy
             if not need_tangent:
                 continue
+            # K_vol,I = V_I[U'' bar_g (x) bar_g + U' bar_H].
             K_domain = target_volume*(
                 response.tangent*np.outer(bar_g, bar_g)
                 + response.pressure*bar_H)
@@ -594,8 +667,8 @@ class UpdatedLagrangianRKPMAssembler:
             raise ValueError(
                 f"displacement u must have shape "
                 f"({self.num_nodes}, {self.dimension})")
-        raw_jacobian = np.empty(self.num_nodes)
-        raw_deformation = np.empty((self.num_nodes, 3, 3))
+        raw_jacobian = np.empty(self.num_points)
+        raw_deformation = np.empty((self.num_points, 3, 3))
         for ip in self.integration_indices:
             support = self.supports[ip]
             F, _ = deformation_kinematics(
@@ -647,8 +720,8 @@ class UpdatedLagrangianRKPMAssembler:
             "isochoric": 2,
         }[self.stabilization_mode]
         K_empty = np.empty((1, 1, 1))
-        for start in range(0, self.num_nodes, self.assembly_chunk_size):
-            stop = min(self.num_nodes, start+self.assembly_chunk_size)
+        for start in range(0, self.num_points, self.assembly_chunk_size):
+            stop = min(self.num_points, start+self.assembly_chunk_size)
             common = (
                 u, self.packed_supports, self.support_sizes,
                 self.packed_gradients, self.packed_hessians,
@@ -694,9 +767,13 @@ class UpdatedLagrangianRKPMAssembler:
         grad_φ_I ``sigma_,a`` from ``α = tr(F^-1 F_,a)`` and then the
         standard and stabilized force contributions.
         """
+        # F = I + sum_A u_A (x) Grad(phi_A),
+        # F_,a = sum_A u_A (x) Grad(phi_A)_,a.
         F, grad_F = deformation_kinematics(u, grad_φ_I, hess_φ_I)
         F_inv = np.linalg.inv(F)
         resp = self.material.evaluate(F)
+        # Spatial pull-back: g_A = Grad(phi_A) F^-1.  grad_g contains
+        # g_A,a, including the spatial derivative of F^-1.
         g, grad_g = spatial_shape_kinematics(
             F, grad_F, grad_φ_I, hess_φ_I)
         A, grad_A, A_dev = self._test_tensors(g, grad_g)

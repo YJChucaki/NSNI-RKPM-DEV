@@ -23,7 +23,7 @@ PROJECT_DIRECTORY = SCRIPT_DIRECTORY.parent
 sys.path.insert(0, str(PROJECT_DIRECTORY.parent / "src"))
 
 from approximation import meshfree as ns
-from postprocessing.metrics import displacement_error_metrics
+from postprocessing.metrics import field_error_metrics
 from data_io.legacy_text import write_legacy_2d_results
 
 
@@ -210,7 +210,12 @@ def main() -> None:
                 problem.solve_direct()
             else:
                 problem.solve()
-            errors = displacement_error_metrics(problem)
+            indices = np.asarray(problem.integration_node_ind, dtype=int)
+            errors = field_error_metrics(
+                problem.disp_eval[indices], problem.disp_ex[indices],
+                problem.integration_volume[indices],
+                actual_gradient=problem.disp_gradient_eval[indices],
+                expected_gradient=problem.disp_gradient_ex[indices])
             relative_l2 = errors['l2']
             relative_h1 = errors['h1']
             rms = errors['rms']

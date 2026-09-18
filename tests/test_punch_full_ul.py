@@ -4,6 +4,7 @@ import json
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -16,19 +17,32 @@ sys.path.insert(0, str(CASE/"main"))
 sys.path.insert(0, str(ROOT/"src"))
 
 import run_punch as punch  # noqa: E402
+import output_punch as output  # noqa: E402
 
 
 class TestPunchSrcFramework(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.config = punch.CaseConfig(
-            mesh_path=CASE/"msh"/"punch_tet4_uniform_5.msh",
-            method="NSRKPMDEV",
-            pressure=1.0,
-            boundary_enforcement="direct",
+        cls.config = replace(
+            punch.build_case_input(
+                CASE/"msh"/"punch_tet4_uniform_5.msh", "NSRKPMDEV"),
             assembly_backend="python",
         )
-        cls.setup = punch.build_setup(cls.config)
+        cls.boundary = replace(
+            punch.BOUNDARY_CONDITIONS,
+            enforcement="direct",
+            load_application="direct",
+        )
+        cls.imported = punch.import_punch(cls.config)
+        cls.setup = punch.apply_boundary_conditions_and_loads(
+            cls.imported, cls.boundary)
+
+    def test_import_stage_only_builds_boundary_groups(self):
+        self.assertEqual(self.imported.model.boundary_conditions, ())
+        self.assertFalse(hasattr(self.imported, "constraints"))
+        self.assertFalse(hasattr(self.imported, "f_unit"))
+        self.assertIn("z_min", self.imported.model.node_sets)
+        self.assertIn("z_max", self.imported.model.node_sets)
 
     def test_structured_grid_and_centered_cells(self):
         disc = self.setup.disc
@@ -60,15 +74,9 @@ class TestPunchSrcFramework(unittest.TestCase):
         np.testing.assert_array_equal(nonzero_nodes, self.setup.loaded_nodes)
 
     def test_rkpm_load_application_remains_selectable(self):
-        config = punch.CaseConfig(
-            mesh_path=CASE/"msh"/"punch_tet4_uniform_5.msh",
-            method="NSRKPMDEV",
-            pressure=1.0,
-            external_load_application="rkpm",
-            boundary_enforcement="direct",
-            assembly_backend="python",
-        )
-        setup = punch.build_setup(config)
+        boundary = replace(self.boundary, load_application="rkpm")
+        setup = punch.apply_boundary_conditions_and_loads(
+            self.imported, boundary)
         direct_force = self.setup.f_unit.reshape(-1, 3)
         rkpm_force = setup.f_unit.reshape(-1, 3)
         np.testing.assert_allclose(
@@ -78,8 +86,32 @@ class TestPunchSrcFramework(unittest.TestCase):
     def test_boundary_conditions_are_owned_by_typed_model(self):
         names = [bc.node_set for bc in self.setup.model.boundary_conditions]
         self.assertEqual(names, ["z_min", "z_max"])
+        self.assertEqual(
+            self.setup.model.boundary_conditions[0].components, (punch.UZ,))
+        self.assertEqual(
+            self.setup.model.boundary_conditions[1].components,
+            (punch.UX, punch.UY))
+        self.assertEqual(self.boundary.pressure_node_set, "z_max")
+        self.assertEqual(
+            self.boundary.pressure_direction, (0.0, 0.0, -1.0))
         self.assertEqual(self.setup.constraints.fixed_dofs.size, 75)
         self.assertEqual(self.setup.constraints.free_dofs.size, 150)
+
+    def test_declared_boundary_set_must_exist_in_mesh(self):
+        boundary = replace(
+            self.boundary,
+            displacement=(
+                punch.DirichletCondition("missing_support", (punch.UZ,), 0.0),
+            ),
+        )
+        with self.assertRaisesRegex(
+                ValueError, "missing required boundary node sets"):
+            punch.apply_boundary_conditions_and_loads(
+                self.imported, boundary)
+
+    def test_pressure_direction_must_be_a_unit_vector(self):
+        with self.assertRaisesRegex(ValueError, "unit 3-vector"):
+            replace(self.boundary, pressure_direction=(0.0, 0.0, -2.0))
 
     def test_reference_state_assembles_directly(self):
         u = np.zeros((self.setup.model.number_of_nodes, 3))
@@ -98,10 +130,24 @@ class TestPunchSrcFramework(unittest.TestCase):
             minimum_jacobian=0.9,
             converged=True,
         )
-        line = punch.format_newton_residual("NSRKPMDEV", 320.0, residual)
+        with patch.object(punch, "terminal_log") as terminal_log:
+            punch.make_residual_logger("NSRKPMDEV", 320.0)(residual)
+        line = terminal_log.call_args.args[0]
         self.assertIn("p=80.000000 MPa", line)
         self.assertIn("converged", line)
         self.assertNotIn("assembling tangent", line)
+
+    def test_case_setup_log_exposes_mechanics_and_numerics(self):
+        with patch.object(punch, "terminal_log") as terminal_log:
+            punch.log_case_setup(self.setup, 320.0, punch.NEWTON)
+        lines = [call.args[0] for call in terminal_log.call_args_list]
+        message = "\n".join(lines)
+        self.assertIn("grid=5x5x3", message)
+        self.assertIn("μ=80.194 MPa", message)
+        self.assertIn("κ=400890 MPa", message)
+        self.assertIn("target_pressure=320 MPa", message)
+        self.assertIn("stabilization=isochoric", message)
+        self.assertIn("linear=Pardiso", message)
 
     def test_tangent_is_the_directional_derivative_of_the_residual(self):
         X = self.setup.model.nodes
@@ -139,51 +185,22 @@ class TestPunchSrcFramework(unittest.TestCase):
         A = np.diag([0.02, -0.01, -0.03])
         c = np.array([0.1, -0.2, 0.05])
         u = X@A.T+c
-        u_node, _, J, _, _ = punch.recover_state(self.setup, u)
+        u_node, _, J, _, _ = output.recover_state(self.setup, u)
         np.testing.assert_allclose(u_node, u, atol=2.0e-13)
         np.testing.assert_allclose(J, np.linalg.det(np.eye(3)+A), atol=2.0e-13)
 
     def test_nonzero_load_uses_src_newton_continuation(self):
-        config = punch.CaseConfig(
-            mesh_path=CASE/"msh"/"punch_tet4_uniform_5.msh",
-            pressure=0.01,
-            boundary_enforcement="direct",
-            assembly_backend="python",
-            iteration_method="newton",
-            load_steps=1,
-            max_iterations=20,
+        control = replace(
+            punch.NEWTON,
+            maximum_iterations=20,
             residual_tolerance=1.0e-9,
             initial_load_increment=0.5,
             maximum_load_increment=0.5,
         )
-        result = punch.run_case(config)
+        solution = punch.solve_punch(
+            self.setup, 0.01, control, reference_pressure=0.01)
+        result = output.recover_case_result(self.setup, solution)
         self.assertEqual(result.accepted_steps, 2)
-        self.assertEqual(result.rejected_steps, 0)
-        self.assertLess(result.history[-1].relative_residual, 1.0e-9)
-        self.assertGreater(result.compression_percent, 0.0)
-        self.assertGreater(float(np.min(result.J)), 0.0)
-
-    def test_nonzero_load_can_use_arc_length_continuation(self):
-        config = punch.CaseConfig(
-            mesh_path=CASE/"msh"/"punch_tet4_uniform_5.msh",
-            method="NSRKPMDEV",
-            pressure=0.001,
-            boundary_enforcement="direct",
-            assembly_backend="python",
-            iteration_method="arc_length",
-            load_steps=1,
-            max_iterations=20,
-            residual_tolerance=1.0e-9,
-            arc_length=0.05,
-            arc_load_scale=1.0,
-            arc_constraint_tolerance=1.0e-9,
-            initial_load_increment=1.0,
-            maximum_load_increment=1.0,
-        )
-
-        result = punch.run_case(config)
-
-        self.assertEqual(result.accepted_steps, 1)
         self.assertEqual(result.rejected_steps, 0)
         self.assertLess(result.history[-1].relative_residual, 1.0e-9)
         self.assertGreater(result.compression_percent, 0.0)
@@ -191,20 +208,21 @@ class TestPunchSrcFramework(unittest.TestCase):
 
     def test_adaptive_load_growth_uses_actual_milestone_increment(self):
         """A milestone-truncated step must drive the next predictor and step."""
-        config = punch.CaseConfig(
-            mesh_path=CASE/"msh"/"punch_tet4_uniform_5.msh",
-            iteration_method="newton",
+        control = replace(
+            punch.NEWTON,
             initial_load_increment=0.6,
             maximum_load_increment=1.0,
             target_newton_iterations=4,
         )
         setup = type("Setup", (), {
-            "config": config,
+            "case": type("Case", (), {"μ": 1.0, "κ": 1.0})(),
             "model": type("Model", (), {"number_of_nodes": 1})(),
         })()
         calls = []
 
-        def fake_solve(_setup, trial_u, _p_ref, λ_start, λ_stop):
+        def fake_solve(
+                _setup, trial_u, _p_ref, λ_start, λ_stop,
+                _control, _residual_callback):
             calls.append((trial_u.copy(), λ_start, λ_stop))
             iteration = punch.ULNewtonIteration(
                 load_step=0, load_factor=λ_stop, iteration=4,
@@ -213,31 +231,78 @@ class TestPunchSrcFramework(unittest.TestCase):
             return punch.ULNewtonResult(
                 np.full((1, 3), λ_stop), (iteration,))
 
-        with patch.object(punch, "solve_load_segment", fake_solve):
-            _, _, accepted, rejected = punch.continue_load(
-                setup, 1.0, 0.0, 1.5, output_load_factors=(0.5,))
+        with patch.object(punch, "solve_equilibrium_increment", fake_solve):
+            _, _, accepted, rejected = punch.solve_adaptive_load_path(
+                setup, 1.0, 0.0, 1.0, control,
+                required_load_factors=(0.5,))
 
-        self.assertEqual((accepted, rejected), (3, 0))
+        self.assertEqual((accepted, rejected), (2, 0))
         np.testing.assert_allclose(
             [(start, stop) for _, start, stop in calls],
-            [(0.0, 0.5), (0.5, 1.0), (1.0, 1.5)])
+            [(0.0, 0.5), (0.5, 1.0)])
         np.testing.assert_allclose(calls[1][0], np.full((1, 3), 1.0))
+
+    def test_adaptive_continuation_does_not_retry_unrelated_runtime_errors(self):
+        setup = type("Setup", (), {
+            "case": type("Case", (), {"μ": 1.0, "κ": 1.0})(),
+            "model": type("Model", (), {"number_of_nodes": 1})(),
+        })()
+        control = replace(punch.NEWTON, initial_load_increment=0.5)
+        calls = []
+
+        def fail(*args):
+            calls.append(args)
+            raise RuntimeError("backend initialization failed")
+
+        with patch.object(punch, "solve_equilibrium_increment", fail):
+            with self.assertRaisesRegex(RuntimeError, "backend initialization"):
+                punch.solve_adaptive_load_path(
+                    setup, 1.0, 0.0, 1.0, control)
+        self.assertEqual(len(calls), 1)
+
+    def test_newton_control_rejects_nonprogressing_increment(self):
+        with self.assertRaisesRegex(ValueError, "initial_load_increment"):
+            replace(punch.NEWTON, initial_load_increment=0.0)
+
+    def test_solve_punch_rejects_load_factor_above_one(self):
+        with self.assertRaisesRegex(ValueError, "reference_pressure"):
+            punch.solve_punch(
+                self.setup, 2.0, punch.NEWTON, reference_pressure=1.0)
+
+    def test_pvd_uses_only_current_run_manifest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            stale = folder / "step_0001_p00001.000000MPa.vtu"
+            current = folder / "step_0001_p00002.000000MPa.vtu"
+            stale.touch()
+            current.touch()
+            output.write_load_step_pvd(folder, [current])
+            collection = (folder / "load_steps.pvd").read_text(
+                encoding="ascii")
+        self.assertIn(current.name, collection)
+        self.assertNotIn(stale.name, collection)
 
     def test_result_writer_uses_compact_fields_and_common_vtk(self):
         n = self.setup.model.number_of_nodes
         zero_u = np.zeros((n, 3))
-        result = punch.CaseResult(
-            config=self.config,
+        solution = punch.SolveResult(
+            displacement=zero_u,
+            history=(),
+            accepted_steps=0,
+            rejected_steps=0,
+            reference_pressure_mpa=1.0,
+            initial_load_factor=0.0,
+            final_load_factor=1.0,
+            control=punch.NEWTON,
+        )
+        result = output.CaseResult(
             setup=self.setup,
-            u=zero_u,
+            solution=solution,
             u_node=zero_u,
             u_ip=zero_u,
             J=np.ones(n),
             σ=np.zeros((n, 3, 3)),
             pressure=np.zeros(n),
-            history=(),
-            accepted_steps=0,
-            rejected_steps=0,
         )
         with tempfile.TemporaryDirectory() as directory:
             folder = punch.save_case_result(result, Path(directory))
@@ -280,9 +345,9 @@ class TestPunchSrcFramework(unittest.TestCase):
             self.assertNotIn(name, source)
 
     def test_second_stage_names_have_no_compatibility_aliases(self):
-        self.assertNotIn("level", punch.CaseConfig.__dataclass_fields__)
-        self.assertNotIn("grid_level", punch.CaseConfig.__dataclass_fields__)
-        self.assertIn("mesh_path", punch.CaseConfig.__dataclass_fields__)
+        self.assertNotIn("level", punch.PunchInput.__dataclass_fields__)
+        self.assertNotIn("grid_level", punch.PunchInput.__dataclass_fields__)
+        self.assertIn("mesh_path", punch.PunchInput.__dataclass_fields__)
         self.assertFalse(hasattr(punch.PunchSetup, "approximation"))
         self.assertFalse(hasattr(punch.PunchSetup, "reconstruction"))
         self.assertFalse(hasattr(punch.PunchSetup, "penalty_parameter"))

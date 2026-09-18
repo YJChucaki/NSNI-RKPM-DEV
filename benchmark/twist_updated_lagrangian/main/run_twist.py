@@ -9,7 +9,7 @@ The computation follows the same layers as the full punch benchmark:
 1. read a Gmsh mesh and create a typed ``ComputationalModel``;
 2. evaluate RKPM values, gradients, and Hessians with ``RKPM3D``;
 3. assemble the spatial residual with the explicit Taichi backend;
-4. enforce reconstructed boundary values with ``NonlinearConstraintHandler``;
+4. enforce direct coefficient or reconstructed penalty boundary values;
 5. solve every Newton system with ``PardisoLinearSystemSolver``;
 6. recover and export nodal and integration-point fields.
 """
@@ -22,6 +22,7 @@ import json
 import os
 import sys
 import time
+import traceback
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -66,64 +67,128 @@ from solvers import (
     ULNewtonResidual,
     ULPenaltyConstraints,
     UpdatedLagrangianNewtonSolver,
+    build_direct_dof_constraints,
     build_rkpm_dirichlet_constraints,
 )
 
 
+# ============================================================
+# CASE DEFINITION
+# Modify the active geometry, loading, approximation, boundary, and solver
+# choices here. Command-line options can override these values for single runs.
+# ============================================================
+
+# Geometry
 LOWER = np.array([-0.5, -0.5, 0.0])
 UPPER = np.array([0.5, 0.5, 6.0])
-SHEAR_MODULUS = 5704.7
-BULK_MODULUS = 283333.0
-TWIST_RADIANS = 2.0 * np.pi
+
+# Meshes and methods
+MESH_FILES = (
+    # CASE_ROOT / "msh" / "twist_tet4_uniform_3x3x5.msh",
+    CASE_ROOT / "msh" / "twist_tet4_uniform_10x10x60.msh",
+    # CASE_ROOT / "msh" / "twist_tet4_uniform_5x5x30.msh",
+    # CASE_ROOT / "msh" / "twist_tet4_nonuniform_5x5x30.msh",
+    # CASE_ROOT / "msh" / "twist_tet4_uniform_9x9x41.msh",
+    # CASE_ROOT / "msh" / "twist_tet4_nonuniform_9x9x41.msh",
+)
+METHODS = ("NIRKPM", "NSRKPM", "NSRKPMDEV")
+# METHODS = ("NSRKPMDEV",)
 METHOD_MODES = {
     "NIRKPM": ("none", 0.0),
     "NSRKPM": ("full", 1.0),
     "NSRKPMDEV": ("isochoric", 1.0),
 }
 
-MESH_FILES = (CASE_ROOT / "msh" / "twist_tet4_nonuniform_5x5x30.msh",)
-HORIZON_FACTOR = 2.5
+# Prescribed rotation path
+TWIST_DEGREES = 360.0
+TWIST_RADIANS = np.radians(TWIST_DEGREES)
+
+# Material (MPa)
+SHEAR_MODULUS = 80.194
+BULK_MODULUS = 400889.806
+# SHEAR_MODULUS = 5704.7
+# BULK_MODULUS = 283333.0
+
+# RKPM and stabilization
+HORIZON_FACTOR = 1.5
 STABILIZATION_SCALE = 1.0
-PENALTY_FACTOR = 100.0
-ASSEMBLY_BACKEND = "taichi_cpu"
-ASSEMBLY_THREADS = 1
-ASSEMBLY_CHUNK_SIZE = 64
-HIGHER_TANGENT_STEP = 1.0e-6
-LOAD_STEPS = 100
-LOAD_INCREMENT_GROWTH = 1.4
-MAXIMUM_LOAD_INCREMENT = 0.025
-MINIMUM_LOAD_INCREMENT = 1.0e-7
+
+# Boundary enforcement
+BOUNDARY_ENFORCEMENT = "direct"  # "direct" or "penalty"
+PENALTY_FACTOR = 100000.0
+
+# Newton iteration
 MAX_ITERATIONS = 40
 RESIDUAL_TOLERANCE = 1.0e-8
 LINEAR_RESIDUAL_TOLERANCE = 1.0e-8
 LINE_SEARCH_REDUCTION = 0.5
 MINIMUM_STEP_LENGTH = 1.0e-7
 ARMIJO_COEFFICIENT = 1.0e-4
+
+# Adaptive rotation continuation
+LOAD_STEPS = 100
+INITIAL_LOAD_INCREMENT = None
+MAXIMUM_LOAD_INCREMENT = 0.025
+MINIMUM_LOAD_INCREMENT = 1.0e-7
+TARGET_NEWTON_ITERATIONS = 8
+MINIMUM_LOAD_GROWTH = 0.75
+MAXIMUM_LOAD_GROWTH = 1.50
+LOAD_FAILURE_REDUCTION = 0.5
+# Deprecated compatibility value; the controller uses the iteration-based
+# growth parameters above.
+LOAD_INCREMENT_GROWTH = 1.4
+
+# Assembly backend
+HIGHER_TANGENT_STEP = 1.0e-6
+ASSEMBLY_BACKEND = "taichi_cpu"
+ASSEMBLY_THREADS = 50  # 0 selects every CPU available to the process
+ASSEMBLY_CHUNK_SIZE = 64
+
+# Output
 OUTPUT_ROOT = CASE_ROOT / "result"
+BOUNDARY_ENFORCEMENTS = ("direct", "penalty")
 
 
 @dataclass(frozen=True)
 class CaseConfig:
     """Inputs that define one torsion calculation."""
 
+    # Discretization
     mesh_path: Path = MESH_FILES[0]
-    method: str = "NSRKPMDEV"
+    method: str = METHODS[0]
+    horizon_factor: float = HORIZON_FACTOR
+    stabilization_scale: float = STABILIZATION_SCALE
+
+    # Loading and material
     twist_radians: float = TWIST_RADIANS
     shear_modulus: float = SHEAR_MODULUS
     bulk_modulus: float = BULK_MODULUS
-    horizon_factor: float = HORIZON_FACTOR
-    stabilization_scale: float = STABILIZATION_SCALE
+
+    # Boundary conditions
+    boundary_enforcement: str = BOUNDARY_ENFORCEMENT
     penalty_factor: float = PENALTY_FACTOR
+
+    # Newton iteration and line search
     load_steps: int = LOAD_STEPS
-    initial_load_increment: float | None = None
-    load_increment_growth: float = LOAD_INCREMENT_GROWTH
-    maximum_load_increment: float = MAXIMUM_LOAD_INCREMENT
-    minimum_load_increment: float = MINIMUM_LOAD_INCREMENT
     max_iterations: int = MAX_ITERATIONS
     residual_tolerance: float = RESIDUAL_TOLERANCE
+    linear_residual_tolerance: float = LINEAR_RESIDUAL_TOLERANCE
     line_search_reduction: float = LINE_SEARCH_REDUCTION
     minimum_step_length: float = MINIMUM_STEP_LENGTH
     armijo_coefficient: float = ARMIJO_COEFFICIENT
+
+    # Rotation continuation
+    initial_load_increment: float | None = INITIAL_LOAD_INCREMENT
+    # Retained for compatibility with older callers.
+    load_increment_growth: float = LOAD_INCREMENT_GROWTH
+    maximum_load_increment: float = MAXIMUM_LOAD_INCREMENT
+    minimum_load_increment: float = MINIMUM_LOAD_INCREMENT
+    target_newton_iterations: int = TARGET_NEWTON_ITERATIONS
+    minimum_load_growth: float = MINIMUM_LOAD_GROWTH
+    maximum_load_growth: float = MAXIMUM_LOAD_GROWTH
+    load_failure_reduction: float = LOAD_FAILURE_REDUCTION
+
+    # Numerical implementation and output
     higher_tangent_step: float = HIGHER_TANGENT_STEP
     assembly_backend: str = ASSEMBLY_BACKEND
     assembly_threads: int = ASSEMBLY_THREADS
@@ -138,6 +203,9 @@ class CaseConfig:
             raise FileNotFoundError(mesh_path)
         if self.method not in METHOD_MODES:
             raise ValueError(f"unknown RKPM method: {self.method}")
+        if self.boundary_enforcement not in BOUNDARY_ENFORCEMENTS:
+            raise ValueError(
+                f"unknown boundary enforcement: {self.boundary_enforcement}")
         if self.assembly_backend not in ("taichi_cpu", "taichi_cuda"):
             raise ValueError("the torsion benchmark requires a Taichi backend")
         positive = (
@@ -149,6 +217,9 @@ class CaseConfig:
             self.load_increment_growth,
             self.maximum_load_increment,
             self.minimum_load_increment,
+            self.minimum_load_growth,
+            self.maximum_load_growth,
+            self.load_failure_reduction,
             self.residual_tolerance,
             self.line_search_reduction,
             self.minimum_step_length,
@@ -159,12 +230,30 @@ class CaseConfig:
             raise ValueError("physical and solver parameters must be positive and finite")
         if self.load_steps < 1 or self.max_iterations < 1:
             raise ValueError("load_steps and max_iterations must be positive")
+        if self.target_newton_iterations < 1:
+            raise ValueError("target_newton_iterations must be positive")
+        if self.minimum_load_growth > self.maximum_load_growth:
+            raise ValueError(
+                "minimum_load_growth must not exceed maximum_load_growth")
+        if not 0.0 < self.load_failure_reduction < 1.0:
+            raise ValueError("load_failure_reduction must lie in (0,1)")
+        if self.minimum_load_increment > self.maximum_load_increment:
+            raise ValueError(
+                "minimum_load_increment must not exceed maximum_load_increment")
+        if not 0.0 < self.line_search_reduction < 1.0:
+            raise ValueError("line_search_reduction must lie in (0,1)")
+        if not 0.0 < self.minimum_step_length <= 1.0:
+            raise ValueError("minimum_step_length must lie in (0,1]")
+        if not 0.0 < self.armijo_coefficient < 1.0:
+            raise ValueError("armijo_coefficient must lie in (0,1)")
         if self.initial_load_increment is not None:
             if (not np.isfinite(self.initial_load_increment)
                     or self.initial_load_increment <= 0.0):
                 raise ValueError("initial_load_increment must be positive and finite")
-        if self.assembly_threads < 1 or self.assembly_chunk_size < 1:
-            raise ValueError("assembly controls must be positive")
+        if self.assembly_threads < 0 or self.assembly_chunk_size < 1:
+            raise ValueError(
+                "assembly_threads must be non-negative (0 selects all "
+                "available CPUs) and assembly_chunk_size must be positive")
         object.__setattr__(self, "output_root", Path(self.output_root).resolve())
 
 
@@ -299,7 +388,8 @@ def import_mesh(mesh_path: Path) -> TwistDiscretization:
         integration = NodalIntegrationData(
             indices=np.arange(len(X)), volumes=np.prod(widths, axis=1),
             first_moments=np.zeros_like(X),
-            second_moments=second_moments)
+            second_moments=second_moments,
+            points=integration_points)
     else:
         node_centered = nodal_integration_from_mesh(geometry)
         offsets = node_centered.first_moments
@@ -314,7 +404,8 @@ def import_mesh(mesh_path: Path) -> TwistDiscretization:
             indices=node_centered.indices,
             volumes=node_centered.volumes,
             first_moments=np.zeros_like(X),
-            second_moments=centered_second)
+            second_moments=centered_second,
+            points=integration_points)
         characteristic = mesh_characteristic_spacing(geometry)
         spacing = np.full(3, characteristic)
         axes = None
@@ -407,6 +498,20 @@ def prescribed_values(
     ))
 
 
+def direct_prescribed_values(
+        model: ComputationalModel,
+        fixed_dofs: np.ndarray,
+        load_factor: float,
+        twist_radians: float = TWIST_RADIANS,
+        ) -> np.ndarray:
+    """Return direct coefficient targets in sorted fixed-DOF order."""
+    values = np.zeros((model.number_of_nodes, 3))
+    top = model.node_sets["z_max"]
+    values[top] = top_target_displacement(
+        model, load_factor, twist_radians)
+    return values.ravel()[fixed_dofs]
+
+
 def build_setup(config: CaseConfig) -> TwistSetup:
     """Construct the complete src computation graph for the torsion case."""
     discretization, model = build_twist_model(config)
@@ -428,21 +533,31 @@ def build_setup(config: CaseConfig) -> TwistSetup:
         assembly_threads=config.assembly_threads,
         assembly_chunk_size=config.assembly_chunk_size,
     )
-    linear_constraints = build_rkpm_dirichlet_constraints(
-        model, approx_node, field_dimension=3)
-    alpha_pen = (
-        config.penalty_factor
-        * config.bulk_modulus
-        * float(np.max(discretization.spacing))
-    )
-    penalty = ULPenaltyConstraints(
-        linear_constraints.matrix,
-        lambda factor: prescribed_values(
-            model, factor, config.twist_radians),
-        alpha_pen,
-    )
-    constraints = NonlinearConstraintHandler(
-        assembler.num_dofs, penalty_constraints=penalty)
+    if config.boundary_enforcement == "direct":
+        fixed = build_direct_dof_constraints(model, field_dimension=3)
+        constraints = NonlinearConstraintHandler(
+            assembler.num_dofs,
+            fixed_dofs=fixed.dofs,
+            prescribed_values=lambda factor: direct_prescribed_values(
+                model, fixed.dofs, factor, config.twist_radians),
+        )
+        alpha_pen = 0.0
+    else:
+        linear_constraints = build_rkpm_dirichlet_constraints(
+            model, approx_node, field_dimension=3)
+        alpha_pen = (
+            config.penalty_factor
+            * config.bulk_modulus
+            * float(np.max(discretization.spacing))
+        )
+        penalty = ULPenaltyConstraints(
+            linear_constraints.matrix,
+            lambda factor: prescribed_values(
+                model, factor, config.twist_radians),
+            alpha_pen,
+        )
+        constraints = NonlinearConstraintHandler(
+            assembler.num_dofs, penalty_constraints=penalty)
     return TwistSetup(
         config=config,
         discretization=discretization,
@@ -469,10 +584,14 @@ def build_newton_options(config: CaseConfig) -> ULNewtonOptions:
     )
 
 
-def build_linear_solver() -> PardisoLinearSystemSolver:
+def build_linear_solver(
+        config: CaseConfig | None = None,
+        ) -> PardisoLinearSystemSolver:
     """Create the mandatory sparse direct solver for the benchmark."""
     return PardisoLinearSystemSolver(
-        residual_tolerance=LINEAR_RESIDUAL_TOLERANCE)
+        residual_tolerance=(
+            LINEAR_RESIDUAL_TOLERANCE
+            if config is None else config.linear_residual_tolerance))
 
 
 def format_newton_residual(
@@ -506,7 +625,7 @@ def solve_load_segment(
         setup.assembler,
         zero_force,
         constraints=setup.constraints,
-        linear_solver=build_linear_solver(),
+        linear_solver=build_linear_solver(setup.config),
         options=build_newton_options(setup.config),
         residual_callback=lambda item: terminal_log(format_newton_residual(
             setup.config.method, setup.config.twist_radians, item)),
@@ -541,18 +660,22 @@ def continue_rotation(
     states: list[LoadState] = []
     accepted = 0
     rejected = 0
-    previous_factor: float | None = None
     previous_displacement: np.ndarray | None = None
+    previous_increment: float | None = None
+    failed_increment: float | None = None
     while factor < 1.0 - 1.0e-14:
         target = min(1.0, factor + increment)
+        attempted_increment = target-factor
         guess = displacement.copy()
-        if previous_displacement is not None and factor > previous_factor:
-            ratio = (target - factor) / (factor - previous_factor)
+        if (previous_displacement is not None
+                and previous_increment is not None):
+            ratio = attempted_increment/previous_increment
             guess = displacement + ratio * (displacement - previous_displacement)
         try:
             result = solve_load_segment(setup, guess, factor, target)
         except RuntimeError:
-            increment *= 0.5
+            failed_increment = attempted_increment
+            increment = attempted_increment*config.load_failure_reduction
             rejected += 1
             if increment < config.minimum_load_increment:
                 raise
@@ -560,8 +683,8 @@ def continue_rotation(
                 f"rejected lambda={target:.8f}; retry increment={increment:.3e}")
             continue
         accepted += 1
-        previous_factor = factor
         previous_displacement = displacement.copy()
+        previous_increment = attempted_increment
         displacement = result.displacement_coefficients
         history.extend(
             replace(item, load_step=accepted) for item in result.iterations)
@@ -571,10 +694,21 @@ def continue_rotation(
             factor, displacement.copy(), state.minimum_jacobian))
         if load_step_callback is not None:
             load_step_callback(states[-1])
-        increment = min(
+        newton_iterations = max(1, result.iterations[-1].iteration)
+        growth = np.sqrt(
+            config.target_newton_iterations/newton_iterations)
+        growth = float(np.clip(
+            growth, config.minimum_load_growth,
+            config.maximum_load_growth))
+        proposed_increment = growth*attempted_increment
+        if failed_increment is not None:
+            proposed_increment = min(proposed_increment, 0.8*failed_increment)
+            failed_increment = None
+        increment = float(np.clip(
+            proposed_increment,
+            config.minimum_load_increment,
             config.maximum_load_increment,
-            increment * config.load_increment_growth,
-        )
+        ))
     return displacement, tuple(history), tuple(states), accepted, rejected
 
 
@@ -659,9 +793,14 @@ def constraint_reactions(
         setup: TwistSetup,
         coefficients: np.ndarray,
         load_factor: float,
-        ) -> np.ndarray:
+    ) -> np.ndarray:
     """Return physical boundary reactions in constraint-row order."""
     penalty = setup.constraints.penalty_constraints
+    if penalty is None:
+        state = setup.assembler.assemble(
+            coefficients, need_tangent=False)
+        return -np.asarray(
+            state.residual[setup.constraints.fixed_dofs], dtype=float)
     error = penalty.matrix @ coefficients.ravel() - penalty.target(load_factor)
     return setup.alpha_pen * np.asarray(error).reshape(-1)
 
@@ -807,7 +946,7 @@ def save_case_result(result: CaseResult, output_root: Path | None = None) -> Pat
     folder = root / (
         f"{config.method}-UL-{config.mesh_path.stem}-"
         f"{result.setup.discretization.resolution_label}-"
-        f"{angle_degrees:g}deg-penalty"
+        f"{angle_degrees:g}deg-{config.boundary_enforcement}"
     )
     folder.mkdir(parents=True, exist_ok=True)
     stress_ip = stress_to_voigt(result.sigma)
@@ -905,7 +1044,7 @@ def save_case_result(result: CaseResult, output_root: Path | None = None) -> Pat
         "stabilization_mode": METHOD_MODES[config.method][0],
         "stabilization_scale": (
             METHOD_MODES[config.method][1] * config.stabilization_scale),
-        "boundary_enforcement": "rkpm_reconstructed_penalty",
+        "boundary_enforcement": config.boundary_enforcement,
         "linear_solver": "PardisoLinearSystemSolver",
         "assembly_backend": result.setup.assembler.assembly_backend_used,
         "mesh": str(config.mesh_path),
@@ -942,6 +1081,14 @@ def save_case_result(result: CaseResult, output_root: Path | None = None) -> Pat
             np.abs(result.u_node[top] - target))),
         "accepted_load_steps": result.accepted_steps,
         "rejected_load_steps": result.rejected_steps,
+        "nominal_load_steps": config.load_steps,
+        "initial_load_increment": config.initial_load_increment,
+        "minimum_load_increment": config.minimum_load_increment,
+        "maximum_load_increment": config.maximum_load_increment,
+        "target_newton_iterations": config.target_newton_iterations,
+        "minimum_load_growth": config.minimum_load_growth,
+        "maximum_load_growth": config.maximum_load_growth,
+        "load_failure_reduction": config.load_failure_reduction,
         "newton_records": len(result.history),
         "integration_partition_error": result.setup.approx_ip.diagnostics.partition,
         "integration_linear_reproduction_error": result.setup.approx_ip.diagnostics.linear,
@@ -954,21 +1101,67 @@ def save_case_result(result: CaseResult, output_root: Path | None = None) -> Pat
     return folder
 
 
+def save_case_failure(config: CaseConfig, error: BaseException) -> Path:
+    """Persist enough context to diagnose one failed batch entry."""
+    folder = config.output_root / (
+        f"FAILED-{config.method}-{config.mesh_path.stem}-"
+        f"{np.degrees(config.twist_radians):g}deg-"
+        f"{config.boundary_enforcement}")
+    folder.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "status": "failed",
+        "method": config.method,
+        "mesh": str(config.mesh_path),
+        "twist_angle_degrees": float(np.degrees(config.twist_radians)),
+        "boundary_enforcement": config.boundary_enforcement,
+        "error_type": type(error).__name__,
+        "error": str(error),
+        "traceback": traceback.format_exc(),
+    }
+    (folder / "failure.json").write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8")
+    return folder
+
+
 def argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--method", choices=tuple(METHOD_MODES), default="NSRKPMDEV")
-    parser.add_argument("--mesh", type=Path, default=MESH_FILES[0])
-    parser.add_argument("--twist-degrees", type=float, default=360.0)
+    parser.add_argument(
+        "--method", choices=("all", *METHOD_MODES), default=None,
+        help="override METHODS with one method; 'all' uses METHODS")
+    parser.add_argument(
+        "--mesh", type=Path, default=None,
+        help="override MESH_FILES with one mesh")
+    parser.add_argument(
+        "--twist-degrees", type=float, default=TWIST_DEGREES)
     parser.add_argument("--horizon-factor", type=float, default=HORIZON_FACTOR)
     parser.add_argument("--stabilization-scale", type=float, default=STABILIZATION_SCALE)
+    parser.add_argument(
+        "--boundary-enforcement", choices=BOUNDARY_ENFORCEMENTS,
+        default=BOUNDARY_ENFORCEMENT)
     parser.add_argument("--penalty-factor", type=float, default=PENALTY_FACTOR)
     parser.add_argument("--load-steps", type=int, default=LOAD_STEPS)
-    parser.add_argument("--initial-load-increment", type=float, default=None)
+    parser.add_argument(
+        "--initial-load-increment", type=float,
+        default=INITIAL_LOAD_INCREMENT)
     parser.add_argument("--load-increment-growth", type=float, default=LOAD_INCREMENT_GROWTH)
     parser.add_argument("--maximum-load-increment", type=float, default=MAXIMUM_LOAD_INCREMENT)
     parser.add_argument("--minimum-load-increment", type=float, default=MINIMUM_LOAD_INCREMENT)
+    parser.add_argument(
+        "--target-newton-iterations", type=int,
+        default=TARGET_NEWTON_ITERATIONS)
+    parser.add_argument(
+        "--minimum-load-growth", type=float, default=MINIMUM_LOAD_GROWTH)
+    parser.add_argument(
+        "--maximum-load-growth", type=float, default=MAXIMUM_LOAD_GROWTH)
+    parser.add_argument(
+        "--load-failure-reduction", type=float,
+        default=LOAD_FAILURE_REDUCTION)
     parser.add_argument("--max-iterations", type=int, default=MAX_ITERATIONS)
     parser.add_argument("--residual-tolerance", type=float, default=RESIDUAL_TOLERANCE)
+    parser.add_argument(
+        "--linear-residual-tolerance", type=float,
+        default=LINEAR_RESIDUAL_TOLERANCE)
     parser.add_argument("--line-search-reduction", type=float, default=LINE_SEARCH_REDUCTION)
     parser.add_argument("--minimum-step-length", type=float, default=MINIMUM_STEP_LENGTH)
     parser.add_argument("--armijo-coefficient", type=float, default=ARMIJO_COEFFICIENT)
@@ -978,7 +1171,9 @@ def argument_parser() -> argparse.ArgumentParser:
         choices=("taichi_cpu", "taichi_cuda"),
         default=ASSEMBLY_BACKEND,
     )
-    parser.add_argument("--assembly-threads", type=int, default=ASSEMBLY_THREADS)
+    parser.add_argument(
+        "--assembly-threads", type=int, default=ASSEMBLY_THREADS,
+        help="assembly worker threads; 0 selects every available CPU")
     parser.add_argument("--assembly-chunk-size", type=int, default=ASSEMBLY_CHUNK_SIZE)
     parser.add_argument(
         "--write-load-step-vtk",
@@ -989,21 +1184,38 @@ def argument_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def config_from_arguments(arguments: argparse.Namespace) -> CaseConfig:
+def config_from_arguments(
+        arguments: argparse.Namespace,
+        mesh_path: Path | None = None,
+        method: str | None = None,
+        ) -> CaseConfig:
+    selected_mesh = (
+        mesh_path if mesh_path is not None
+        else (arguments.mesh if arguments.mesh is not None else MESH_FILES[0]))
+    selected_method = (
+        method if method is not None
+        else (arguments.method
+              if arguments.method not in (None, "all") else METHODS[0]))
     return CaseConfig(
-        mesh_path=arguments.mesh,
-        method=arguments.method,
+        mesh_path=selected_mesh,
+        method=selected_method,
         twist_radians=np.radians(arguments.twist_degrees),
         horizon_factor=arguments.horizon_factor,
         stabilization_scale=arguments.stabilization_scale,
+        boundary_enforcement=arguments.boundary_enforcement,
         penalty_factor=arguments.penalty_factor,
         load_steps=arguments.load_steps,
         initial_load_increment=arguments.initial_load_increment,
         load_increment_growth=arguments.load_increment_growth,
         maximum_load_increment=arguments.maximum_load_increment,
         minimum_load_increment=arguments.minimum_load_increment,
+        target_newton_iterations=arguments.target_newton_iterations,
+        minimum_load_growth=arguments.minimum_load_growth,
+        maximum_load_growth=arguments.maximum_load_growth,
+        load_failure_reduction=arguments.load_failure_reduction,
         max_iterations=arguments.max_iterations,
         residual_tolerance=arguments.residual_tolerance,
+        linear_residual_tolerance=arguments.linear_residual_tolerance,
         line_search_reduction=arguments.line_search_reduction,
         minimum_step_length=arguments.minimum_step_length,
         armijo_coefficient=arguments.armijo_coefficient,
@@ -1016,24 +1228,55 @@ def config_from_arguments(arguments: argparse.Namespace) -> CaseConfig:
     )
 
 
+def selected_methods(arguments: argparse.Namespace) -> tuple[str, ...]:
+    """Return the configured method batch or one command-line override."""
+    return (METHODS if arguments.method in (None, "all")
+            else (arguments.method,))
+
+
+def selected_meshes(arguments: argparse.Namespace) -> tuple[Path, ...]:
+    """Return the configured mesh batch or one command-line override."""
+    return MESH_FILES if arguments.mesh is None else (arguments.mesh,)
+
+
 def main() -> None:
-    config = config_from_arguments(argument_parser().parse_args())
-    started = time.perf_counter()
+    arguments = argument_parser().parse_args()
+    methods = selected_methods(arguments)
+    meshes = selected_meshes(arguments)
     terminal_log(
         "Starting 3-D square-bar torsion "
-        f"(method={config.method}, mesh={config.mesh_path.name}, "
-        f"assembly={config.assembly_backend}, linear_solver=Pardiso)")
-    setup = build_setup(config)
-    terminal_log(
-        f"setup ready: nodes={setup.model.number_of_nodes}, "
-        f"mesh={setup.discretization.resolution_label}, "
-        f"dofs={setup.assembler.num_dofs}, "
-        f"backend={setup.assembler.assembly_backend_used}")
-    result = run_case(config, setup)
-    folder = save_case_result(result)
-    terminal_log(
-        f"completed in {time.perf_counter() - started:.3f} s; "
-        f"J_min={np.min(result.J):.8f}; results={folder}")
+        f"({len(meshes)} mesh, {len(methods)} method, "
+        f"boundary={arguments.boundary_enforcement}, "
+        "linear_solver=Pardiso)")
+    for mesh_path in meshes:
+        for method in methods:
+            config = config_from_arguments(
+                arguments, mesh_path=mesh_path, method=method)
+            started = time.perf_counter()
+            terminal_log(
+                f"[{method}] reading mesh and building RKPM data: "
+                f"{config.mesh_path}")
+            try:
+                setup = build_setup(config)
+                terminal_log(
+                    f"[{method}] setup ready: "
+                    f"nodes={setup.model.number_of_nodes}, "
+                    f"mesh={setup.discretization.resolution_label}, "
+                    f"dofs={setup.assembler.num_dofs}, "
+                    f"backend={setup.assembler.assembly_backend_used}")
+                result = run_case(config, setup)
+                folder = save_case_result(result)
+            except Exception as error:
+                folder = save_case_failure(config, error)
+                terminal_log(
+                    f"[{method}] failed after "
+                    f"{time.perf_counter() - started:.3f} s: {error}; "
+                    f"diagnostics={folder}")
+                continue
+            terminal_log(
+                f"[{method}] completed in "
+                f"{time.perf_counter() - started:.3f} s; "
+                f"J_min={np.min(result.J):.8f}; results={folder}")
 
 
 if __name__ == "__main__":

@@ -62,66 +62,35 @@ def convergence_rate(errors, resolutions):
         resolution_array[1:] / resolution_array[:-1])
 
 
-def displacement_error_metrics(problem):
-    """Evaluate legacy nodal displacement errors through a common interface.
+def field_error_metrics(
+        actual, expected, weights=None, *,
+        actual_gradient=None, expected_gradient=None):
+    """Return relative L2, RMS and optional relative H1 field errors.
 
-    RKPM problems use integration-node fields (``disp_eval``), while older
-    PD objects expose ``disp`` directly.  The adapter keeps those storage
-    conventions at the boundary and returns ``l2``, ``rms`` and, when exact
-    gradients are available, ``h1`` relative errors.
+    All numerical arrays are explicit inputs, keeping this reusable routine
+    independent of benchmark problem and solver storage conventions.
     """
-    actual_value = getattr(problem, "disp_eval", None)
-    if actual_value is None:
-        actual_value = getattr(problem, "disp", None)
-    if actual_value is None:
-        raise AttributeError("problem must provide disp_eval or disp")
-    actual = np.asarray(actual_value, dtype=float)
-    expected = np.asarray(problem.disp_ex, dtype=float)
+    actual = np.asarray(actual, dtype=float)
+    expected = np.asarray(expected, dtype=float)
     if actual.shape != expected.shape:
-        raise ValueError("displacement and exact fields must have equal shapes")
-    if hasattr(problem, "integration_node_ind"):
-        indices = np.asarray(problem.integration_node_ind, dtype=int)
-        weights = np.asarray(problem.integration_volume, dtype=float)[indices]
-    else:
-        indices = np.arange(expected.shape[0])
-        weights = np.asarray(getattr(problem, "vol", np.ones(expected.shape[0])), dtype=float)
-    error = actual[indices] - expected[indices]
-    exact = expected[indices]
-    error_norm = l2_norm(error, weights)
-    exact_norm = l2_norm(exact, weights)
-    if not np.isfinite(exact_norm) or exact_norm <= 0.0:
-        raise ValueError("The exact displacement L2 norm must be positive and finite.")
-    result = {"l2": error_norm / exact_norm, "rms": rms(error)}
-    problem.L2_err_disp_absolute = error_norm
-    problem.L2_exact_disp = exact_norm
-    problem.L2_err_disp = result["l2"]
-    problem.RMS_err_disp = result["rms"]
-    exact_gradient = getattr(problem, "disp_gradient_ex", None)
-    actual_gradient = getattr(problem, "disp_gradient_eval", None)
-    if exact_gradient is not None and actual_gradient is not None:
-        gradient_error = np.asarray(actual_gradient)[indices] - np.asarray(exact_gradient)[indices]
-        gradient_exact = np.asarray(exact_gradient)[indices]
-        gradient_norm = l2_norm(gradient_error, weights)
-        gradient_exact_norm = l2_norm(gradient_exact, weights)
-        if not np.isfinite(gradient_exact_norm) or gradient_exact_norm <= 0.0:
-            raise ValueError("The exact displacement H1 seminorm must be positive and finite.")
-        result["h1"] = gradient_norm / gradient_exact_norm
-        problem.H1_err_disp_absolute = gradient_norm
-        problem.H1_exact_disp = gradient_exact_norm
-        problem.H1_err_disp = result["h1"]
-        full_error = np.sqrt(l2_norm(error, weights) ** 2 + gradient_norm ** 2)
-        full_exact = np.sqrt(exact_norm ** 2 + gradient_exact_norm ** 2)
-        problem.H1_full_err_disp_absolute = full_error
-        problem.H1_full_exact_disp = full_exact
-        problem.H1_full_err_disp = full_error / full_exact
-        problem.H1_seminorm_err_disp_absolute = gradient_norm
-        problem.H1_exact_seminorm_disp = gradient_exact_norm
-        problem.H1_seminorm_err_disp = result["h1"]
+        raise ValueError("actual and expected fields must have equal shapes")
+    result = {
+        "l2": relative_l2_error(actual, expected, weights),
+        "rms": rms_error(actual, expected),
+    }
+    if (actual_gradient is None) != (expected_gradient is None):
+        raise ValueError("actual_gradient and expected_gradient must be supplied together")
+    if actual_gradient is not None:
+        actual_gradient = np.asarray(actual_gradient, dtype=float)
+        expected_gradient = np.asarray(expected_gradient, dtype=float)
+        if actual_gradient.shape != expected_gradient.shape:
+            raise ValueError("actual and expected gradients must have equal shapes")
+        result["h1"] = relative_l2_error(
+            actual_gradient, expected_gradient, weights)
     return result
 
 
 __all__ = [
     "l2_norm", "rms", "l2_error", "rms_error", "relative_l2_error",
-    "convergence_rate",
-    "displacement_error_metrics",
+    "convergence_rate", "field_error_metrics",
 ]

@@ -1,10 +1,20 @@
-"""Taichi backend for three-dimensional updated-Lagrangian assembly.
+r"""Taichi backend for three-dimensional updated-Lagrangian assembly.
 
 The spatial integration point calculation (deformation gradient, Neo-Hookean
 response, consistent tangent and 3-by-3 BSR scatter) is executed in Taichi.
 Both the punch material and the decoupled Neo-Hookean law used by the
 finite-torsion benchmark are supported.  The analytic NSRKPM/NSRKPMDEV
 stabilization tangent is compiled for both materials.
+
+The compiled kernels implement the same cell operators as the Python reference:
+
+``f_int,I = V_I J_I (A_I:sigma_I)``
+``          + gamma V_I J_I M_I,ab (A_stab,I,a:sigma_stab,I,b)``,
+
+``K_I = partial(f_int,I)/partial(d_I)``.  Here ``A`` is built from spatial
+RKPM gradients and ``A_stab`` is the full or deviatoric derivative of that test
+operator.  The detailed tangent identities are documented in the reference
+implementation next to ``_point_directional_tangent``.
 """
 
 import os
@@ -163,10 +173,31 @@ if AVAILABLE:
             # Taichi reinitialization finalizes the previous program. Keep one
             # process-wide runtime so multiple assemblers can coexist.
             if _INITIALIZED_ARCH is None:
-                os.environ.setdefault("TI_OFFLINE_CACHE_FILE_PATH", "/tmp/nsni_taichi_cache")
-                ti.init(arch=ti.cpu if arch == "cpu" else ti.cuda,
-                        default_fp=ti.f64, offline_cache=True)
-                _INITIALIZED_ARCH = arch
+                runtime = ti.lang.impl.get_runtime()
+                if runtime.prog is not None:
+                    initialized_arch = (
+                        "cpu" if runtime.prog.config().arch == ti.cpu
+                        else "cuda")
+                    if initialized_arch != arch:
+                        raise RuntimeError(
+                            "Taichi is already initialized for "
+                            f"{initialized_arch}; requested {arch}")
+                    _INITIALIZED_ARCH = initialized_arch
+                else:
+                    os.environ.setdefault(
+                        "TI_OFFLINE_CACHE_FILE_PATH", "/tmp/nsni_taichi_cache")
+                    init_options = {
+                        "arch": ti.cpu if arch == "cpu" else ti.cuda,
+                        "default_fp": ti.f64,
+                        "offline_cache": True,
+                    }
+                    if arch == "cpu":
+                        # Taichi fixes its CPU worker pool at runtime startup.
+                        # The first CPU backend therefore determines its size.
+                        init_options["cpu_max_num_threads"] = int(
+                            assembler.assembly_threads)
+                    ti.init(**init_options)
+                    _INITIALIZED_ARCH = arch
             elif _INITIALIZED_ARCH != arch:
                 raise RuntimeError(
                     "Taichi is already initialized for "

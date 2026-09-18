@@ -8,12 +8,16 @@ Generate the reference and test meshes with:
 
 ```bash
 venv/bin/python benchmark/twist_updated_lagrangian/generate_mesh/generate_twist_grid.py \
-  --nodes 5x5x30 --mesh-type tet4
+  --nodes 5x5x30 --mesh-type tet4 --mesh-distribution uniform
 venv/bin/python benchmark/twist_updated_lagrangian/generate_mesh/generate_twist_grid.py \
-  --nodes 3x3x5 --mesh-type tet4
+  --nodes 3x3x5 --mesh-type tet4 --mesh-distribution uniform
 venv/bin/python benchmark/twist_updated_lagrangian/generate_mesh/generate_twist_grid.py \
   --nodes 5x5x30 --mesh-type tet4 --mesh-distribution nonuniform
 ```
+
+The active defaults can also be selected near the top of the generator with
+`DEFAULT_NODES`, `MESH_TYPE`, and `MESH_DISTRIBUTION`. Command-line arguments
+override those defaults for a single run.
 
 `main/run_twist.py` reads the selected file directly with `read_msh`. The
 uniform mode creates a Cartesian Transfinite tet4/hex8 mesh with exactly the

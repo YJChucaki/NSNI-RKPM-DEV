@@ -7,7 +7,7 @@ from typing import Any, Mapping
 
 import numpy as np
 
-from integration.nodal import NodalIntegrationData
+from integration.base import IntegrationScheme
 from .conditions import BoundaryCondition
 from .loads import Load
 
@@ -27,7 +27,7 @@ class ComputationalModel:
     node_sets: Mapping[str, np.ndarray] = field(default_factory=dict)
     surface_sets: Mapping[str, np.ndarray] = field(default_factory=dict)
     nodal_weights: np.ndarray | None = None
-    integration_data: NodalIntegrationData | None = None
+    integration_data: IntegrationScheme | None = None
     boundary_conditions: tuple[BoundaryCondition, ...] = ()
     loads: tuple[Load, ...] = ()
     metadata: Mapping[str, Any] = field(default_factory=dict)
@@ -65,8 +65,10 @@ class ComputationalModel:
             object.__setattr__(self, "nodal_weights", nodal_weights.copy())
 
         if self.integration_data is not None:
-            if not isinstance(self.integration_data, NodalIntegrationData):
-                raise TypeError("integration_data must be NodalIntegrationData")
+            if not isinstance(self.integration_data, IntegrationScheme):
+                raise TypeError(
+                    "integration_data must implement IntegrationScheme "
+                    "(NodalIntegrationData or GaussIntegrationData)")
             if self.integration_data.number_of_nodes != len(nodes):
                 raise ValueError("integration data must have one entry per model node")
             if self.integration_data.dimension != self.dimension:

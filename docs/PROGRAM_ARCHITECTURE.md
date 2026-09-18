@@ -16,7 +16,6 @@ NSNI-RKPM-DEV/
 │   ├── assemble/                     # 四类问题的公共 K/f 装配
 │   ├── solvers/                      # Newton 与载荷控制
 │   ├── integration/                  # 数值积分和稳定化扩展
-│   ├── acceleration/                 # 可选加速后端
 │   ├── data_io/                      # VTK 与结果输出
 │   └── postprocessing/               # 场恢复、误差和收敛分析
 ├── benchmark/                        # 所有可执行算例、专项验证和收敛研究
@@ -48,9 +47,10 @@ result/；网格生成器目前独立于结构化点云求解入口，后续可�
 
 TL 公共核心位于 `src/formulations/hyperelastic/`，应用包括：
 
-- `benchmark/cantilever_hyperelastic/`；
-- `benchmark/cook_membrane_hyperelastic/`；
 - `benchmark/punch_hyperelastic/`。
+
+原二维 cantilever/Cook runner 依赖已删除的状态型构造器，仅作为历史算例资产保留，
+不再属于受支持入口；二维 TL 新入口必须使用 typed model/approximation。
 
 其典型未知量和弱式在参考构形中表达，使用 Green-Lagrange 应变、PK2 应力、材料刚度和几何刚度。
 
@@ -76,23 +76,26 @@ UL 在每次 Newton 迭代更新当前构形空间梯度，内部残量以 Cauch
 
 ### 3.1 类关系
 
-现代二维实现以 `src/approximation/meshfree/nsrkpmdev.py` 中的 `NSRKPMDEV` 为主干：
+现代二维 RKPM 以无状态 `RKPM2D` 为近似入口：
 
 ```text
-QSsolver2D
-└── NSRKPMDEV
-    ├── NIRKPM   # 无 Taylor/NSNI 稳定化
-    ├── NSRKPM   # 完整材料 Taylor/NSNI 稳定化
-    └── NSRKPMDEV_PPS  # 偏量 Taylor + 压力投影稳定化
+ComputationalModel
+└── RKPM2D.evaluate -> RkpmApproximationData
+    └── LinearElasticRKPMAssembler
+        ├── NIRKPM        # stabilization_scale = 0
+        ├── NSRKPM        # 完整材料 Taylor/NSNI
+        ├── NSRKPMDEV     # 偏量材料 Taylor/NSNI
+        └── NSRKPMDEV_PPS # 偏量 Taylor + 压力投影
 ```
 
-`NSRKPMDEV` 编排网格、形函数、边界约束、位移重构和稳定化；核函数、完整
-多项式基、RKPM 积分胞和稳定化材料通道分别位于 `kernels.py`、
-`polynomial_basis.py`、`nodal_cells.py` 和 `stabilization.py`。派生类共享这些
-组件；`NSRKPMDEV_PPS` 只改变压力投影开关，原 `NSRKPMDEV` 默认不启用 PPS。
-历史 PD 已迁至并列的 `src/approximation/PD/`；两个方法族共享
-`src/preprocessing/legacy_2d_geometry.py` 和 `src/preprocessing/boundaries.py`，
-`meshfree/legacy.py` 仅为旧导入路径转发。
+近似、积分、材料、装配、约束和求解不再由一个继承树编排。核函数、完整多项式基、
+RKPM 积分胞和稳定化材料通道分别位于 `kernels.py`、`polynomial_basis.py`、
+`nodal_cells.py` 和装配配置。方法名是算例层配置，不再对应状态型派生类。
+
+并列的 typed PD 路径位于 `src/approximation/peridynamics.py` 和
+`src/assemble/peridynamics.py`。`PD`、`CPDGL`、`NSCPD`、`BAPD`、
+`BAPDSYM`、`NSCPDDEV` 均读取 `ComputationalModel`，逐节点保存变长键邻域并返回
+`PeridynamicGradientData`。`QSsolver2D` 及全部旧导入转发已删除。
 
 ### 3.2 四种离散策略
 
@@ -114,6 +117,16 @@ u --D--> theta --K--> p --(I-P)--> Delta p
                               |
 K_PPS = G^T diag(tau_I V_I) G,  G = K(I-P)D
 ```
+
+积分方案由 `IntegrationScheme` 统一描述。`NodalIntegrationData`（直接节点积分，
+含归一化一阶/二阶胞矩）与 `GaussIntegrationData`（背景胞 Gauss 点与权重）都会被
+`resolve_quadrature` 展开为逐积分点视图 `QuadratureData`，装配器因此把未知数
+节点数 `num_nodes` 与积分点数 `num_points` 分开，形函数数据改按积分点索引，
+载荷在 `approximation.evaluation_points` 上采样。线性弹性、TL 与 UL 装配器都
+接受背景胞 Gauss；稳定化、压力投影、implicit gradient、F-bar、numba/Taichi
+后端与 CPD 装配在 Gauss 方案下显式报错，因为它们的胞矩或节点邻域仅对节点积分
+有定义。Poisson 的标准算子与源项同样支持背景胞 Gauss
+（`assemble_rkpm_poisson_base`、`assemble_gauss_cells_stiffness/load`）。
 
 `P` 是节点 RKPM 标量重构矩阵，`D` 是小应变迹算子，
 `tau_I=alpha h_I^2/K`；二维实现以裁剪后的节点积分胞面积定义
@@ -369,7 +382,10 @@ twist 还应保存 `load_step_fields.npz`。存在该归档时，`vtk_load_steps
 | `src/assemble/updated_lagrangian.py` / `fbar.py` | 局部/非局部方向切线、Newton 收敛、最小 `J` |
 | `src/preprocessing/nodal_integration.py` | tri/quad/tet/hex 控制体、Cook、twist |
 | `src/solvers/updated_lagrangian.py` | 所有 UL 算例的残差历史和载荷续算 |
-| `src/approximation/meshfree/nsrkpmdev.py` / `variants.py` | 二维小变形三种基线、PPS patch test、cantilever 收敛 |
+| `src/approximation/meshfree/rkpm2d.py` / `src/assemble/elasticity.py` | 二维小变形三种基线、PPS patch test、cantilever 收敛 |
+| `src/materials/j2_saturation.py` | 材料点测试、一致切线有限差分、结构级材料交接 |
+| `src/assemble/small_strain_plasticity.py` | 小变形 J2 内力/切线装配、切线/内力有限差分一致性 |
+| `src/solvers/small_strain_plasticity.py` | 荷载步、残差史、committed state 完整性、荷载步敏感性 |
 | `rkpm3d_common.py` | 三维小变形测试和 punch 全模型几何基类 |
 | `src/data_io/vtk.py` | 二维 RKPM、三维块、punch 和 twist 时间序列 VTK |
 | `export_twist_vtk_series.py` | twist NPZ schema、manifest、PVD 和所有逐步 VTK |
@@ -381,14 +397,9 @@ twist 还应保存 `load_step_fields.npz`。存在该归档时，`vtk_load_steps
 
 - 已采用 `pyproject.toml` 和 `src` 标准包布局；历史独立算例为了
   支持直接执行，仍临时将仓库 `src` 加入 `sys.path`。
-- `src/preprocessing/legacy_2d_geometry.py` 和 `src/preprocessing/boundaries.py` 已承接
-  历史二维网格、Voronoi 体积、邻域表和边界分类。Jacobian、约束和求解循环迁至
-  `src/solvers/legacy_2d.py`，制造解与 L2/RMS 误差迁至 `src/verification/legacy_2d.py`；
-  公共场恢复和统计位于 `src/postprocessing/fields.py`、`metrics.py`，历史文本写出迁至
-  `src/data_io/legacy_text.py`。具体绘图属于 benchmark，`src/postprocessing/legacy_2d.py`
-  仅通过延迟导入提供旧 API 兼容。
-- 现代二维 RKPM 组合类已将核函数、基函数、积分胞和稳定化策略拆出，但仍包含
-  一部分小变形组装/边界职责；下一阶段应把稳定化项进一步下沉到 `integration`。
+- `QSsolver2D`、旧二维状态数组、旧 Jacobian/求解循环和旧导入转发已删除；
+  节点、积分、载荷与边界统一由 `ComputationalModel` 表达。
+- 二维 RKPM 与 PD 均已拆分为近似数据、装配和分析三层；方法配置不再通过继承树表达。
 - 高阶稳定化和密集支持域在细网格下计算/内存成本较高。
 - 多进程能并行方法或网格组，但单个大算例仍主要是单进程稀疏组装与直接求解。
 - 结果目录较大，Git 跟踪策略尚未统一；删除前必须区分临时缓存和验证基准。

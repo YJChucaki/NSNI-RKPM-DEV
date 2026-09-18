@@ -1,5 +1,6 @@
 """Tests for the solver-independent sparse linear solve layer."""
 
+import importlib.util
 import unittest
 
 import numpy as np
@@ -15,6 +16,7 @@ from solvers import (
     LinearSystemSolver,
     KrylovLinearSystemSolver,
     PenaltyConstraints,
+    TaichiLinearSystemSolver,
     build_rkpm_dirichlet_constraints,
     prepare_linear_system,
     recover_linear_solution,
@@ -28,6 +30,56 @@ def solve_physical(system, **constraint_data):
 
 
 class TestLinearSystemSolver(unittest.TestCase):
+    @unittest.skipUnless(
+        importlib.util.find_spec("taichi"), "Taichi is not installed")
+    def test_taichi_solver_matches_dense_nonsymmetric_solution(self):
+        system = AlgebraicSystem(
+            csr_matrix([[3.0, 2.0], [-1.0, 4.0]]),
+            np.array([7.0, 5.0]),
+        )
+
+        result = TaichiLinearSystemSolver(equilibrate=True).solve(system)
+
+        np.testing.assert_allclose(
+            result.solution,
+            np.linalg.solve(system.matrix.toarray(), system.right_hand_side),
+            rtol=1.0e-12, atol=1.0e-13,
+        )
+        self.assertTrue(result.converged)
+
+    @unittest.skipUnless(
+        importlib.util.find_spec("taichi"), "Taichi is not installed")
+    def test_taichi_solver_handles_sparse_triplet_array_larger_than_one_block(self):
+        size = 64
+        matrix = csr_matrix(
+            np.diag(np.full(size, 4.0))
+            + np.diag(np.full(size - 1, -1.0), 1)
+            + np.diag(np.full(size - 1, -1.0), -1))
+        system = AlgebraicSystem(matrix, np.linspace(1.0, 2.0, size))
+
+        result = TaichiLinearSystemSolver(equilibrate=True).solve(system)
+
+        np.testing.assert_allclose(
+            result.solution,
+            np.linalg.solve(matrix.toarray(), system.right_hand_side),
+            rtol=1.0e-11, atol=1.0e-12,
+        )
+        self.assertTrue(result.converged)
+
+    def test_taichi_solver_validates_factorization_options(self):
+        with self.assertRaisesRegex(ValueError, "solver_type"):
+            TaichiLinearSystemSolver(solver_type="QR")
+        with self.assertRaisesRegex(ValueError, "ordering"):
+            TaichiLinearSystemSolver(ordering="NATURAL")
+
+    @unittest.skipUnless(
+        importlib.util.find_spec("taichi"), "Taichi is not installed")
+    def test_taichi_solver_reports_singular_system(self):
+        system = AlgebraicSystem(csr_matrix((2, 2)), np.ones(2))
+
+        with self.assertRaisesRegex(np.linalg.LinAlgError, "factorization"):
+            TaichiLinearSystemSolver().solve(system)
+
     def test_krylov_solver_matches_dense_solution(self):
         system = AlgebraicSystem(
             csr_matrix([[4.0, 1.0], [1.0, 3.0]]),

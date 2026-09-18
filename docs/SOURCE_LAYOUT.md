@@ -31,70 +31,57 @@ src/
 │   ├── point_cloud.py            # PointCloud
 │   ├── neighborhoods.py          # 与近似方法无关的空间搜索
 │   ├── nodal_integration.py      # 从 tri/quad/tet/hex 生成节点控制体及几何矩
-│   ├── boundaries.py             # 边界点分类与历史二维自由度编排
-│   ├── legacy_2d_geometry.py     # 历史二维网格、体积、邻域表和键状态
+│   ├── boundaries.py             # 多边形边界点分类
 │   └── model_builder.py          # 生成 ComputationalModel
 ├── approximation/
 │   ├── base.py                   # Approximation 协议
 │   ├── result.py                 # ShapeFunctionData
 │   ├── kernels.py                # PD/RKPM 共用径向 B-spline 核及导数
-│   ├── legacy_2d.py              # 历史二维状态与旧 API 转发层
-│   ├── PD/                       # 历史二维 peridynamic 方法
-│   │   └── legacy.py             # PD / CPDGL / NSCPD / BAPD 等实现
+│   ├── peridynamics.py           # typed PD 键、梯度及六种方法入口
+│   ├── PD/                       # typed PD 公共导入包
 │   └── meshfree/
 │       ├── kernels.py             # B-spline 核及导数
 │       ├── polynomial_basis.py    # 完备多项式基及导数
-│       ├── rkpm_shapes.py         # RKPM correction、形函数及导数求值器
 │       ├── nodal_cells.py         # 裁剪 Voronoi 积分胞与几何矩
-│       ├── geometry.py            # RKPM 参考几何数据对象
-│       ├── stabilization.py       # none/full/deviatoric 等稳定化策略
-│       ├── variants.py            # NIRKPM/NSRKPM/PPS/剪切稳定化变体
-│       ├── nsrkpmdev.py           # 二维 RKPM 流程编排与兼容私有接口
-│       └── legacy.py              # 旧 meshfree 导入路径兼容层
-├── materials/                    # Neo-Hookean 等本构
+│       ├── geometry.py            # RKPM 近似数据与再生诊断
+│       ├── rkpm2d.py              # typed 二维 RKPM
+│       └── rkpm3d.py              # typed 三维 RKPM
+├── materials/                    # Neo-Hookean、小变形 J2 弹塑性等本构
+│   └── j2_saturation.py          # J2 + 饱和各向同性硬化、radial return、一致切线
 ├── formulations/
 │   ├── hyperelastic/             # Total-Lagrangian 运动学
 │   └── updated_lagrangian/       # Updated-Lagrangian 运动学
 ├── assemble/
-│   ├── elasticity/               # 二维/三维线弹性 K、f 和稳定化
-│   ├── hyperelastic/             # TL 超弹性内力和一致切线
+│   ├── elasticity.py             # 二维/三维线弹性 K、f 和稳定化
+│   ├── peridynamics.py           # PD/CPDGL/NSCPD/BAPD 稀疏装配
+│   ├── hyperelastic.py           # TL 超弹性内力和一致切线
+│   ├── geometry_adapters.py      # 外部几何对象到 typed 数据的转换
 │   ├── updated_lagrangian.py     # UL 超弹性残量、切线及后端分派
+│   ├── small_strain_plasticity.py # 小变形 J2 状态感知残量/一致切线装配
 │   ├── fbar.py                   # UL 重叠 dilatational-domain F-bar
 │   ├── numba_punch.py            # Punch 材料 Numba 装配后端
 │   ├── taichi_updated_lagrangian.py # 三维 UL 统一 Taichi 后端
 │   └── poisson/                  # 泊松刚度、Taylor/Gauss 积分和源项
-├── solvers/                      # 独立线性、TL/UL Newton 求解器
+├── solvers/                      # 独立线性、TL/UL/小变形塑性 Newton 求解器
 │   ├── linear.py                 # LinearSystemSolver 与三类线性约束
-│   └── legacy_2d.py              # 历史二维 Jacobian、约束和求解循环
+│   └── small_strain_plasticity.py # 荷载步 + state_n/commit 的小变形弹塑性 Newton
 ├── integration/                  # 积分及稳定化扩展层
-├── acceleration/numba/           # 旧 Numba 导入路径兼容层
-├── data_io/                      # VTK 和历史结果输出；避免与标准库 io 冲突
-│   ├── legacy_text.py             # 历史二维 TXT 写出
+│   ├── base.py                   # IntegrationScheme 抽象：模型可容纳的积分数据契约
+│   ├── nodal.py                  # 节点积分数据与归一化胞矩
+│   ├── background_cells.py       # 背景胞 Gauss 积分数据与参考规则
+│   ├── quadrature.py             # QuadratureData：两类方案统一的逐积分点视图
+│   └── stabilization/            # 稳定化策略扩展点
+├── data_io/                      # 机器可读结果输出；避免与标准库 io 冲突
 │   └── vtk.py                    # 统一 VTK 写出
-├── verification/                 # 制造解及数值误差验证
-│   └── legacy_2d.py              # 历史二维制造解和 L2/RMS 误差
+├── verification/                 # 制造解及数值误差验证扩展点
 └── postprocessing/               # 场恢复、误差及收敛分析扩展层
     ├── fields.py                 # 公共场恢复、位移模和压力
-    ├── metrics.py                # 公共场误差、L2/RMS/H1/收敛率统计
-    └── legacy_2d.py              # 历史 API 薄包装器
+    └── metrics.py                # 公共场误差、L2/RMS/H1/收敛率统计
 ```
 
-`approximation/PD` 与 `approximation/meshfree` 是并列的近似方法族。两者共享
-`preprocessing/legacy_2d_geometry.py` 的历史二维网格、Voronoi 体积、邻域表和键状态，
-以及 `preprocessing/boundaries.py` 的纯 NumPy 边界分类和自由度编排；不互相导入。
-`approximation/legacy_2d.py` 目前保留状态兼容层和旧 API 转发；Jacobian 稀疏模式、
-约束与求解循环位于 `solvers/legacy_2d.py`，制造解和 L2/RMS 误差位于
-`verification/legacy_2d.py`，公共场处理和统计位于 `postprocessing/fields.py`、
-`postprocessing/metrics.py`，历史文本结果导出位于 `data_io/legacy_text.py`。
-具体绘图属于对应 benchmark；`postprocessing/legacy_2d.py` 仅通过延迟导入提供旧
-绘图和写出 API，因此导入共享层、RKPM 或 PD 不会自动加载 Matplotlib。PD 中用于历史数据出图的
-`plot_disp_from_data` 现已转发至 `benchmark/legacy_2d_plotting.py`；旧入口保留仅用于兼容。
-
-旧版入口正在分阶段弃用：新 benchmark 应直接调用
-`postprocessing.metrics.displacement_error_metrics` 和
-`data_io.legacy_text.write_legacy_2d_results`。`eval_L2_error_disp`、
-`eval_RMS_error_disp`、`eval_H1_error_disp` 与 `save_data_to_file` 暂时仅作为
-兼容包装器保留；在历史算例和测试完成迁移后再删除。
+`approximation/PD` 与 `approximation/meshfree` 是并列的 typed 近似方法族。
+二者只共享 `ComputationalModel`、空间搜索和公共核函数，不共享可变求解器状态。
+2026-09-13 已删除 `QSsolver2D` 及其旧预处理、求解、验证、文本输出和导入转发层。
 
 ## Typed Assembly 边界
 
@@ -112,15 +99,17 @@ result = assembler.assemble()
 - 材料和稳定化参数属于 assembler 配置，不属于离散数据；
 - 位移迭代量和载荷因子等运行状态由 solver 在每次装配时传入。
 
-TL/UL assembler 遵守相同边界。尚未改造为 typed model 的历史算例只能通过
-`assemble.legacy_adapters` 转换；adapter 之外的 assembler 不允许访问
-`rkpm_*`、`integration_*` 等历史对象属性。底层矩阵 kernel 仍保留数组参数，
+TL/UL assembler 遵守相同边界。尚未改造为 typed model 的 TL 外部几何对象通过
+`assemble.geometry_adapters` 转换；UL 直接接收 typed model 与近似数据。
+转换函数之外的 assembler 不允许访问 `rkpm_*`、`integration_*` 等历史对象属性。底层矩阵 kernel 仍保留数组参数，
 但它们是 assembler 内部算法接口，不是 `ComputationalModel → Approximation →
 Assembly → Solver` 主流程的数据入口。
 
 ## 公共导入
 
 顶层 `src/hyperelastic.py` 和 `src/updated_lagrangian.py` 兼容聚合模块已删除。
+`formulations` 不再转发装配器或装配结果类型，旧 `acceleration.numba` 转发包也已删除。
+装配器从 `assemble` 导入，Numba 内核从 `assemble.numba_punch` 导入。
 算例应从实际功能包导入，避免模块名与功能目录重叠：
 
 ```python
@@ -162,8 +151,8 @@ Newton 增量方程使用同一个 `AlgebraicSystem` 和返回类型
 `FixedDofConstraints` 用于确切的系数自由度消元；`LinearConstraints` 用于
 `C @ coefficients = values`，包括 RKPM 非插值形函数重构后的 Dirichlet 条件；
 `PenaltyConstraints` 提供同一约束的罚函数执行方式。
-因此当前线性主流程为 `ComputationalModel → RKPM2D → typed Assembly →
-LinearSystemSolver`，而 `solvers/legacy_2d.py` 只保留旧 API 兼容用途。
+因此当前线性主流程为 `ComputationalModel → RKPM2D/PD → typed Assembly →
+LinearSystemSolver`。
 
 ## 统一线性分析入口
 
@@ -222,7 +211,7 @@ from approximation import ShapeFunctionData
 
 | 原位置 | 新位置 |
 |---|---|
-| `common/nsni_pd_libs.py` | `approximation/PD/legacy.py` + `approximation/legacy_2d.py` |
+| `common/nsni_pd_libs.py` | `approximation/peridynamics.py` + `assemble/peridynamics.py` |
 | `common/hyperelastic/neo_hookean.py` | `materials/neo_hookean.py` |
 | `common/hyperelastic/kinematics.py` | `formulations/hyperelastic/kinematics.py` |
 | `common/hyperelastic/assembly.py` | `assemble/hyperelastic.py` |

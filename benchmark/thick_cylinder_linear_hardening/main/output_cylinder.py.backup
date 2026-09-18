@@ -1,0 +1,360 @@
+"""Field recovery and file output for linear hardening thick cylinder benchmark."""
+
+from __future__ import annotations
+
+import csv
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+from import_cylinder import (
+    CylinderImportedModel,
+    CylinderInput,
+    BenchmarkConfig,
+)
+from data_io.vtk import write_point_data_vtu_3d
+
+
+# ============================================================
+# STEP RESULT
+# ============================================================
+
+
+@dataclass(frozen=True)
+class StepResult:
+    """Result for a single load step."""
+    
+    step: int
+    load_factor: float
+    pressure: float
+    displacement: np.ndarray
+    state: any  # J2State
+    
+    # Derived quantities
+    u_r_inner: float        # Average radial displacement at inner wall
+    max_plastic_strain: float
+    n_plastic_points: int
+    n_iterations: int
+
+
+# ============================================================
+# CASE RESULT
+# ============================================================
+
+
+@dataclass(frozen=True)
+class CaseResult:
+    """Complete result for one benchmark case."""
+    
+    imported: CylinderImportedModel
+    config: BenchmarkConfig
+    steps: list[StepResult]
+    converged: bool
+    
+    @property
+    def method(self) -> str:
+        return self.imported.input.method
+    
+    @property
+    def n_nodes(self) -> int:
+        return self.imported.model.number_of_nodes
+    
+    @property
+    def mesh_name(self) -> str:
+        return self.imported.input.mesh_path.stem
+
+
+# ============================================================
+# PRESSURE FORCE COMPUTATION
+# ============================================================
+
+
+def compute_pressure_force(nodes: np.ndarray, inner_nodes: np.ndarray, 
+                          pressure: float, dim: int = 2) -> np.ndarray:
+    """Compute nodal forces from internal pressure on quarter cylinder.
+    
+    Args:
+        nodes: Node coordinates (n_nodes, 2)
+        inner_nodes: Indices of inner wall nodes
+        pressure: Internal pressure (positive = outward)
+        dim: Dimension (2 for plane strain)
+        
+    Returns:
+        Force vector (n_dofs,)
+    """
+    n_nodes = len(nodes)
+    force = np.zeros(n_nodes * dim)
+    
+    # Sort inner nodes by angle
+    inner_coords = nodes[inner_nodes]
+    angles = np.arctan2(inner_coords[:, 1], inner_coords[:, 0])
+    sorted_idx = np.argsort(angles)
+    sorted_nodes = inner_nodes[sorted_idx]
+    sorted_coords = inner_coords[sorted_idx]
+    
+    # Integrate pressure over segments
+    n_inner = len(sorted_nodes)
+    for i in range(n_inner - 1):
+        i_node = sorted_nodes[i]
+        j_node = sorted_nodes[i + 1]
+        i_coord = sorted_coords[i]
+        j_coord = sorted_coords[i + 1]
+        
+        # Segment properties
+        midpoint = 0.5 * (i_coord + j_coord)
+        length = np.linalg.norm(j_coord - i_coord)
+        
+        # Outward normal at midpoint
+        normal = midpoint / np.linalg.norm(midpoint)
+        
+        # Segment force (negative normal because pressure pushes outward)
+        segment_force = pressure * length * (-normal)
+        
+        # Distribute to nodes
+        force[i_node * dim : i_node * dim + 2] += 0.5 * segment_force
+        force[j_node * dim : j_node * dim + 2] += 0.5 * segment_force
+    
+    return force
+
+
+# ============================================================
+# DISPLACEMENT EXTRACTION
+# ============================================================
+
+
+def extract_inner_wall_displacement(displacement: np.ndarray, 
+                                   inner_nodes: np.ndarray,
+                                   nodes: np.ndarray) -> float:
+    """Extract average radial displacement at inner wall.
+    
+    Args:
+        displacement: Displacement coefficients, shape (n_nodes, dim) or (n_dofs,)
+        inner_nodes: Indices of inner wall nodes
+        nodes: Node coordinates (n_nodes, dim)
+        
+    Returns:
+        Average radial displacement (positive = outward)
+    """
+    dim = 2
+    n_inner = len(inner_nodes)
+    u_r_sum = 0.0
+    
+    # Handle both (n_nodes, dim) and flat (n_dofs,) formats
+    if displacement.ndim == 2:
+        # Shape is (n_nodes, dim) - directly index by node
+        for node in inner_nodes:
+            coord = nodes[node]
+            r = np.linalg.norm(coord)
+            if r > 1e-12:
+                n_vec = coord / r
+                u_node = displacement[node]
+                u_r = np.dot(u_node, n_vec)
+                u_r_sum += u_r
+    else:
+        # Shape is (n_dofs,) - slice by DOF index
+        for node in inner_nodes:
+            coord = nodes[node]
+            r = np.linalg.norm(coord)
+            if r > 1e-12:
+                n_vec = coord / r
+                u_node = displacement[node * dim : node * dim + 2]
+                u_r = np.dot(u_node, n_vec)
+                u_r_sum += u_r
+    
+    return u_r_sum / n_inner if n_inner > 0 else 0.0
+
+
+# ============================================================
+# VTU EXPORT
+# ============================================================
+
+
+def export_step_to_vtu(result: CaseResult, step: StepResult, 
+                      output_dir: Path) -> Path:
+    """Export one load step to VTU format for ParaView.
+    
+    Args:
+        result: Complete case result
+        step: Step to export
+        output_dir: Output directory
+        
+    Returns:
+        Path to created VTU file
+    """
+    nodes_2d = result.imported.model.nodes
+    n_nodes = nodes_2d.shape[0]
+    
+    # Convert 2D to 3D (add z=0)
+    nodes_3d = np.column_stack([nodes_2d, np.zeros(n_nodes)])
+    
+    # Displacement: reshape from flat to (n_nodes, 2) then add z=0
+    disp_2d = step.displacement.reshape(-1, 2)
+    displacement_3d = np.column_stack([disp_2d, np.zeros(n_nodes)])
+    
+    # Pressure field: p = -(σ_xx + σ_yy + σ_zz) / 3
+    if hasattr(step.state, 'stress') and step.state.stress is not None:
+        stress_2d = step.state.stress  # (n_nodes, 4): [σ_xx, σ_yy, σ_zz, τ_xy]
+        pressure_field = -(stress_2d[:, 0] + stress_2d[:, 1] + stress_2d[:, 2]) / 3.0
+        
+        # Build 3D stress tensor (σ_xx, σ_yy, σ_zz, τ_xy, τ_yz=0, τ_zx=0)
+        stress_3d = np.zeros((n_nodes, 6))
+        stress_3d[:, 0] = stress_2d[:, 0]  # σ_xx
+        stress_3d[:, 1] = stress_2d[:, 1]  # σ_yy
+        stress_3d[:, 2] = stress_2d[:, 2]  # σ_zz
+        stress_3d[:, 3] = stress_2d[:, 3]  # τ_xy
+    else:
+        pressure_field = np.zeros(n_nodes)
+        stress_3d = np.zeros((n_nodes, 6))
+    
+    # Create output directory
+    output_dir.mkdir(parents=True, exist_ok=True)
+    
+    # VTU filename
+    method = result.method
+    mesh_name = result.mesh_name
+    output_file = output_dir / f"{mesh_name}_{method}_step{step.step:02d}.vtu"
+    
+    # Write VTU
+    title = f"Linear Hardening - {method} - Step {step.step}"
+    write_point_data_vtu_3d(
+        output=output_file,
+        nodes=nodes_3d,
+        displacement=displacement_3d,
+        pressure=pressure_field,
+        stress=stress_3d,
+        title=title,
+        cells=None  # Point cloud (no connectivity)
+    )
+    
+    return output_file
+
+
+def export_plastic_strain_to_txt(result: CaseResult, step: StepResult,
+                                 output_dir: Path) -> Path:
+    """Export plastic strain field to text file.
+    
+    Args:
+        result: Complete case result
+        step: Step to export
+        output_dir: Output directory
+        
+    Returns:
+        Path to created text file
+    """
+    output_dir.mkdir(parents=True, exist_ok=True)
+    
+    method = result.method
+    mesh_name = result.mesh_name
+    output_file = output_dir / f"{mesh_name}_{method}_step{step.step:02d}_plastic_strain.txt"
+    
+    header = (
+        f"Equivalent plastic strain at step {step.step}\n"
+        f"Method: {method}, Mesh: {mesh_name}\n"
+        f"Pressure: {step.pressure:.4f} MPa, Load factor: {step.load_factor:.4f}"
+    )
+    
+    np.savetxt(
+        output_file,
+        step.state.equivalent_plastic_strain,
+        fmt='%.10e',
+        header=header
+    )
+    
+    return output_file
+
+
+# ============================================================
+# CSV EXPORT
+# ============================================================
+
+
+def save_case_result_csv(result: CaseResult, output_file: Path):
+    """Save complete case result to CSV file.
+    
+    Args:
+        result: Case result to save
+        output_file: Output CSV file path
+    """
+    output_file.parent.mkdir(parents=True, exist_ok=True)
+    
+    with open(output_file, 'w', newline='') as f:
+        writer = csv.writer(f)
+        
+        # Header
+        writer.writerow([
+            'step', 'load_factor', 'pressure_MPa', 'u_r_inner', 
+            'max_plastic_strain', 'n_plastic_points', 'n_iterations'
+        ])
+        
+        # Data rows
+        for step in result.steps:
+            writer.writerow([
+                step.step,
+                step.load_factor,
+                step.pressure,
+                step.u_r_inner,
+                step.max_plastic_strain,
+                step.n_plastic_points,
+                step.n_iterations,
+            ])
+
+
+def save_case_metadata(result: CaseResult, output_file: Path):
+    """Save case metadata to JSON file.
+    
+    Args:
+        result: Case result
+        output_file: Output JSON file path
+    """
+    output_file.parent.mkdir(parents=True, exist_ok=True)
+    
+    metadata = {
+        'method': result.method,
+        'mesh': result.mesh_name,
+        'n_nodes': result.n_nodes,
+        'converged': result.converged,
+        'n_steps_completed': len(result.steps),
+        'n_steps_total': result.config.n_steps,
+        'geometry': {
+            'Ri': result.imported.input.Ri,
+            'Re': result.imported.input.Re,
+        },
+        'material': {
+            'E': result.imported.input.E,
+            'nu': result.imported.input.nu,
+            'sigma_y0': result.imported.input.sigma_y0,
+            'H': result.imported.input.H,
+        },
+        'discretization': {
+            'horizon_factor': result.imported.input.horizon_factor,
+            'horizon': result.imported.discretization.horizon,
+            'spacing': result.imported.discretization.spacing,
+        }
+    }
+    
+    with open(output_file, 'w') as f:
+        json.dump(metadata, f, indent=2)
+
+
+# ============================================================
+# CASE NAME
+# ============================================================
+
+
+def case_result_name(imported: CylinderImportedModel) -> str:
+    """Generate a descriptive name for this case.
+    
+    Args:
+        imported: Imported model
+        
+    Returns:
+        Case name string
+    """
+    mesh_name = imported.input.mesh_path.stem
+    method = imported.input.method
+    n_nodes = imported.model.number_of_nodes
+    h_factor = imported.input.horizon_factor
+    
+    return f"{mesh_name}_{method}_n{n_nodes}_h{h_factor}"

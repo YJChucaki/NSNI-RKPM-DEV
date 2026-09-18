@@ -11,7 +11,7 @@ from approximation.meshfree.geometry import RkpmApproximationData
 from assemble import LinearSystem
 from assemble.elasticity import LinearElasticRKPMAssembler
 from core import BodyForce, ComputationalModel, DirichletCondition
-from integration import NodalIntegrationData
+from integration import BackgroundCell, GaussIntegrationData, NodalIntegrationData
 from solvers import FixedDofConstraints
 
 
@@ -162,6 +162,21 @@ class TestLinearAnalysis(unittest.TestCase):
         self.assertTrue(result.solution.converged)
         self.assertLess(
             np.linalg.norm(result.solution.constraint_residual), 1.0e-9)
+
+    def test_gauss_pipeline_uses_integration_points_by_default(self):
+        nodes = np.array([[0.0], [1.0]])
+        gauss_points = np.array([[0.2], [0.8]])
+        model = ComputationalModel(
+            nodes=nodes,
+            integration_data=GaussIntegrationData(
+                number_of_nodes=2,
+                cells=(BackgroundCell([0, 1], gauss_points, [0.5, 0.5]),)),
+        )
+        result = LinearAnalysis(
+            model, IdentityApproximation(), identity_system,
+        ).run()
+        np.testing.assert_allclose(
+            result.approximation.evaluation_points, gauss_points)
 
 
 if __name__ == "__main__":

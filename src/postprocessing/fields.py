@@ -85,7 +85,21 @@ def hydrostatic_pressure(stress, compression_positive=True):
     return -pressure if compression_positive else pressure
 
 
+def von_mises_from_voigt(stress):
+    """Return the von Mises stress of engineering-Voigt stress data.
+
+    ``stress`` has shape ``(..., 6)`` in the repository ordering
+    ``[11, 22, 33, 12, 23, 13]``.  The formula itself lives with the J2
+    material so that the post-processing field and the yield criterion cannot
+    drift apart.
+    """
+    from materials.j2_saturation import von_mises_stress as _von_mises
+
+    return _von_mises(stress)
+
+
 __all__ = [
     "recover_field", "recover_field_gradient",
     "displacement_magnitude", "hydrostatic_pressure",
+    "von_mises_from_voigt",
 ]

@@ -28,7 +28,10 @@ ROOT = HERE.parent
 sys.path.insert(0, str(ROOT.parent/"src"))
 sys.path.insert(0, str(ROOT/"incompressible-block-3d"))
 
-from assemble import total_lagrangian_from_legacy_3d  # noqa: E402
+from approximation.meshfree import RKPM3D, RKPM3DOptions  # noqa: E402
+from assemble import TotalLagrangianRKPMAssembler  # noqa: E402
+from core import ComputationalModel  # noqa: E402
+from integration import NodalIntegrationData  # noqa: E402
 from materials import PunchNeoHookean  # noqa: E402
 from solvers import (  # noqa: E402
     LoadSteppedNewtonSolver,
@@ -36,7 +39,6 @@ from solvers import (  # noqa: E402
     PenaltyConstraints,
 )
 from assemble.elasticity import assemble_vector_load  # noqa: E402
-from rkpm3d_common import RKPM3DBase  # noqa: E402
 
 
 MU = 80.194
@@ -49,7 +51,7 @@ METHOD_MODES = {
 }
 
 
-class PunchReference(RKPM3DBase):
+class PunchReference:
     """Structured 2 x 2 x 1 mm physical-node block without ghost nodes."""
 
     def __init__(self, nodes_per_side: int, horizon_factor: float = 1.7):
@@ -64,12 +66,8 @@ class PunchReference(RKPM3DBase):
         self.punch_lower = np.array([-0.5, -0.5])
         self.punch_upper = np.array([0.5, 0.5])
         spacing = 2.0/(self.nodes_per_side-1)
-        super().__init__(
-            method_name="geometry", stabilization_mode="none",
-            extent=1.0, base_spacing=spacing, refinement=0,
-            ghost_layers=0, horizon_factor=horizon_factor,
-            young_modulus=1.0, poisson_ratio=0.3, basis_order=1,
-            problem="affine")
+        self.spacing = spacing
+        self.horizon = horizon_factor*spacing
 
     def create_grid(self):
         h = self.spacing
@@ -111,7 +109,19 @@ class PunchReference(RKPM3DBase):
     def setup_geometry(self):
         self.create_grid()
         self.compute_integration_cells()
-        self.compute_shape_functions()
+        integration = NodalIntegrationData(
+            self.physical_indices,
+            self.integration_volume,
+            self.integration_first_moment,
+            self.integration_second_moment,
+        )
+        self.model = ComputationalModel(
+            nodes=self.nodes,
+            nodal_weights=self.particle_volume,
+            integration_data=integration,
+        )
+        self.approximation = RKPM3D(RKPM3DOptions(
+            horizon=self.horizon, order=1)).evaluate(self.model)
 
 
 class PunchQuarterReference(PunchReference):
@@ -197,10 +207,10 @@ def build_boundary_penalty(problem, penalty_parameter: float):
     specifications = list(dict.fromkeys(specifications))
     rows, columns, values = [], [], []
     for row, (node, component) in enumerate(specifications):
-        support = problem.supports[node]
+        support = problem.approximation.supports[node]
         rows.extend([row]*support.size)
         columns.extend((3*support+component).tolist())
-        values.extend(problem.shapes[node].tolist())
+        values.extend(problem.approximation.values[node].tolist())
     matrix = coo_matrix(
         (values, (rows, columns)),
         shape=(len(specifications), 3*problem.num_nodes)).tocsr()
@@ -228,7 +238,8 @@ def build_punch_load(problem, pressure_mpa: float):
         integrated_area += area
     loaded = np.asarray(loaded, dtype=int)
     external = assemble_vector_load(
-        problem.num_nodes, 3, problem.supports, problem.shapes,
+        problem.num_nodes, 3,
+        problem.approximation.supports, problem.approximation.values,
         load_weights, load_values, loaded)
     return external, loaded, integrated_area
 
@@ -236,7 +247,8 @@ def build_punch_load(problem, pressure_mpa: float):
 def reconstruct(problem, coefficients):
     values = np.zeros_like(coefficients)
     for node in problem.physical_indices:
-        values[node] = problem.shapes[node] @ coefficients[problem.supports[node]]
+        support = problem.approximation.supports[node]
+        values[node] = problem.approximation.values[node] @ coefficients[support]
     return values
 
 
@@ -262,10 +274,10 @@ def prolong_initial_field(problem, result_folder: Path):
     target = np.asarray(interpolator(problem.nodes), dtype=float)
     rows, columns, values = [], [], []
     for node in problem.physical_indices:
-        support = problem.supports[node]
+        support = problem.approximation.supports[node]
         rows.extend([node]*support.size)
         columns.extend(support.tolist())
-        values.extend(problem.shapes[node].tolist())
+        values.extend(problem.approximation.values[node].tolist())
     reconstruction = coo_matrix(
         (values, (rows, columns)),
         shape=(problem.num_nodes, problem.num_nodes)).tocsr()
@@ -281,8 +293,8 @@ def recover_fields(problem, coefficients, material):
     pressure = np.full(problem.num_nodes, np.nan)
     jacobian = np.full(problem.num_nodes, np.nan)
     for node in problem.physical_indices:
-        support = problem.supports[node]
-        F = np.eye(3)+coefficients[support].T @ problem.gradients[node]
+        support = problem.approximation.supports[node]
+        F = np.eye(3)+coefficients[support].T @ problem.approximation.gradients[node]
         response = material.evaluate(F)
         sigma = F @ response.second_piola @ F.T/response.jacobian
         pressure[node] = -np.trace(sigma)/3.0
@@ -396,8 +408,9 @@ def solve_case(args, method, nodes_per_side, pressure, initial=None,
             2.0*MU*(1.0+nu)/(3.0*(1.0-2.0*nu)))
     material = PunchNeoHookean(MU, bulk_modulus)
     mode, scale = METHOD_MODES[method]
-    assembler = total_lagrangian_from_legacy_3d(
-        problem, material, stabilization_mode=mode,
+    assembler = TotalLagrangianRKPMAssembler(
+        problem.model, problem.approximation, material,
+        stabilization_mode=mode,
         stabilization_scale=scale*args.stabilization_scale,
         higher_tangent_step=args.higher_tangent_step)
     # penalty has units N/mm; kappa*h supplies the correct scale.

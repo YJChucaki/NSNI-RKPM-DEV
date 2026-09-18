@@ -18,8 +18,24 @@ import numpy as np
 CASE_ROOT = Path(__file__).resolve().parents[1]
 DOMAIN_MIN = np.array([-0.5, -0.5, 0.0])
 DOMAIN_MAX = np.array([0.5, 0.5, 6.0])
-DEFAULT_NODES = (5, 5, 30)
+
+# ============================================================
+# ACTIVE MESH CONFIGURATION
+# Select the mesh generated when no command-line override is supplied.
+#
+# MESH_TYPE:
+#   "tet4" -> four-node tetrahedra
+#   "hex8" -> eight-node hexahedra (uniform distribution only)
+#
+# MESH_DISTRIBUTION:
+#   "uniform"    -> Cartesian transfinite mesh with exact node counts
+#   "nonuniform" -> unstructured tetrahedral mesh; DEFAULT_NODES controls
+#                   target resolution, not the exact number of nodes
+# ============================================================
+DEFAULT_NODES = (10, 10, 60)
 MESH_TYPE = "tet4"
+MESH_DISTRIBUTION = "uniform"
+
 MESH_DISTRIBUTIONS = ("uniform", "nonuniform")
 MSH_FILENAME = "twist_{mesh_type}_{mesh_distribution}_{nx}x{ny}x{nz}.msh"
 
@@ -41,7 +57,7 @@ def generate_mesh(
         output: Path,
         nodes: tuple[int, int, int] = DEFAULT_NODES,
         mesh_type: str = MESH_TYPE,
-        mesh_distribution: str = "uniform",
+        mesh_distribution: str = MESH_DISTRIBUTION,
         ) -> Path:
     """Write a Cartesian or unstructured mesh using the Gmsh API.
 
@@ -104,7 +120,8 @@ def main() -> None:
     parser.add_argument("--nodes", type=parse_nodes, default=DEFAULT_NODES)
     parser.add_argument("--mesh-type", choices=tuple(_ELEMENT_NUMBER), default=MESH_TYPE)
     parser.add_argument(
-        "--mesh-distribution", choices=MESH_DISTRIBUTIONS, default="uniform",
+        "--mesh-distribution", choices=MESH_DISTRIBUTIONS,
+        default=MESH_DISTRIBUTION,
         help="uniform Cartesian or nonuniform unstructured tetrahedral mesh")
     parser.add_argument("--output-dir", type=Path, default=CASE_ROOT / "msh")
     parser.add_argument("--filename", default=MSH_FILENAME)
