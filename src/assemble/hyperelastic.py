@@ -131,9 +131,17 @@ class TotalLagrangianRKPMAssembler:
         self.approximation = approximation
         self.dimension = model.dimension
         self.num_points = quadrature.point_count
-        self.supports = [np.asarray(item, dtype=int) for item in approximation.supports]
-        self.gradients = [np.asarray(item, dtype=float) for item in approximation.gradients]
-        self.hessians = [np.asarray(item, dtype=float) for item in approximation.hessians]
+        shape_data = approximation.shape_data
+        self.support_offsets = shape_data.offsets
+        self.flat_supports = shape_data.flat_supports
+        self.flat_gradients = shape_data.flat_gradients
+        self.flat_hessians = shape_data.flat_hessians
+        if self.flat_gradients is None or self.flat_hessians is None:
+            raise ValueError(
+                "total-Lagrangian assembly requires gradients and Hessians")
+        self.supports = shape_data.supports
+        self.gradients = shape_data.gradients
+        self.hessians = shape_data.hessians
         self.integration_indices = quadrature.active.copy()
         self.integration_volume = quadrature.weights.copy()
         self.integration_first_moment = quadrature.first_moments.copy()

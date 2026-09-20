@@ -1,6 +1,7 @@
 """Tests for the unified model-to-solution linear analysis entry point."""
 
 import unittest
+from unittest.mock import Mock
 
 import numpy as np
 from scipy.sparse import csr_matrix
@@ -55,11 +56,24 @@ class TestLinearAnalysis(unittest.TestCase):
         ).run()
 
         self.assertIs(result.model, self.model)
+        self.assertIs(result.boundary_approximation, result.approximation)
         self.assertIsInstance(result.approximation, RkpmApproximationData)
         self.assertIsInstance(result.system, LinearSystem)
         np.testing.assert_allclose(result.field, [[0.0, 2.0], [3.0, 4.0]])
         np.testing.assert_allclose(result.solution.constraint_residual, 0.0)
         self.assertTrue(result.solution.converged)
+
+    def test_direct_and_none_do_not_evaluate_boundary_nodes(self):
+        for enforcement in ("direct", "none"):
+            method = IdentityApproximation()
+            method.evaluate = Mock(wraps=method.evaluate)
+            result = LinearAnalysis(
+                self.model, method, identity_system,
+                evaluation_points=self.model.nodes[::-1],
+                options=LinearAnalysisOptions(boundary_enforcement=enforcement),
+            ).run()
+            self.assertEqual(method.evaluate.call_count, 1)
+            self.assertIsNone(result.boundary_approximation)
 
     def test_explicit_pipeline_solves_precomputed_approximation_and_system(self):
         approximation = IdentityApproximation().evaluate(self.model)
@@ -103,14 +117,22 @@ class TestLinearAnalysis(unittest.TestCase):
         self.assertLess(np.linalg.norm(result.solution.constraint_residual), 3.0e-8)
         self.assertTrue(result.solution.converged)
 
-    def test_rejects_non_nodal_data_for_rkpm_boundary_reconstruction(self):
+    def test_explicit_solve_rejects_non_nodal_boundary_data(self):
+        approximation = IdentityApproximation().evaluate(
+            self.model, self.model.nodes[::-1])
         with self.assertRaisesRegex(ValueError, "evaluated at model nodes"):
-            LinearAnalysis(
-                self.model,
-                IdentityApproximation(),
-                identity_system,
-                evaluation_points=self.model.nodes[::-1],
-            ).run()
+            LinearAnalysis(self.model).solve(
+                approximation, identity_system(self.model, approximation))
+
+    def test_run_evaluates_boundary_nodes_separately(self):
+        result = LinearAnalysis(
+            self.model, IdentityApproximation(), identity_system,
+            evaluation_points=self.model.nodes[::-1],
+        ).run()
+        np.testing.assert_allclose(result.boundary_approximation.evaluation_points,
+                                   self.model.nodes)
+        np.testing.assert_allclose(result.coefficient_field,
+                                   [[0.0, 2.0], [3.0, 4.0]])
 
     def test_runs_real_rkpm_and_elasticity_assembly_through_one_entry(self):
         coordinates = np.linspace(-1.0, 1.0, 5)

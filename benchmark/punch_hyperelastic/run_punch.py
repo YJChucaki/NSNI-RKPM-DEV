@@ -33,6 +33,7 @@ from assemble import TotalLagrangianRKPMAssembler  # noqa: E402
 from core import ComputationalModel  # noqa: E402
 from integration import NodalIntegrationData  # noqa: E402
 from materials import PunchNeoHookean  # noqa: E402
+from solvers.constraints import NonlinearConstraintHandler
 from solvers import (  # noqa: E402
     LoadSteppedNewtonSolver,
     NewtonOptions,
@@ -323,12 +324,18 @@ def solve_adaptive(assembler, load, fixed, penalty, args, initial=None,
     while factor < 1.0-1.0e-14:
         target = min(1.0, factor+increment)
         solver = LoadSteppedNewtonSolver(
-            assembler, target*load, fixed_dofs=fixed,
-            penalty_constraints=penalty,
+            assembler,
+            target*load,
+            constraints=NonlinearConstraintHandler(
+                assembler.num_dofs,
+                fixed_dofs=fixed,
+                penalty_constraints=penalty,
+            ),
             options=NewtonOptions(
                 load_steps=1, maximum_iterations=args.max_iterations,
                 residual_tolerance=args.residual_tolerance,
-                increment_tolerance=args.increment_tolerance))
+                increment_tolerance=args.increment_tolerance),
+        )
         try:
             result = solver.solve(displacement)
         except RuntimeError:

@@ -54,6 +54,44 @@ class AlgebraicSolveResult:
     converged: bool
 
 
+def _equilibrated_system(
+        matrix: csr_matrix,
+        right_hand_side: np.ndarray,
+        ) -> tuple[csr_matrix, np.ndarray, np.ndarray]:
+    """Return ``S A S``, ``S b``, and the diagonal of ``S``."""
+    diagonal = np.abs(matrix.diagonal())
+    scale = max(1.0, float(diagonal.max(initial=0.0)))
+    floor = np.finfo(float).eps*scale
+    inverse_sqrt = 1.0/np.sqrt(np.maximum(diagonal, floor))
+    scaling = diags(inverse_sqrt, format="csr")
+    return (
+        (scaling @ matrix @ scaling).tocsr(),
+        inverse_sqrt*right_hand_side,
+        inverse_sqrt,
+    )
+
+
+def _solve_result(
+        matrix: csr_matrix,
+        right_hand_side: np.ndarray,
+        solution: np.ndarray,
+        residual_tolerance: float,
+        ) -> AlgebraicSolveResult:
+    """Evaluate residual diagnostics shared by every linear backend."""
+    residual = np.asarray(
+        matrix @ solution-right_hand_side, dtype=float).reshape(-1)
+    residual_norm = float(np.linalg.norm(residual))
+    relative_residual = residual_norm/max(
+        float(np.linalg.norm(right_hand_side)), 1.0)
+    return AlgebraicSolveResult(
+        solution=solution,
+        residual=residual,
+        residual_norm=residual_norm,
+        relative_residual=relative_residual,
+        converged=relative_residual <= residual_tolerance,
+    )
+
+
 class LinearSystemSolver:
     """Solve sparse algebraic systems, optionally with Jacobi equilibration."""
 
@@ -84,19 +122,8 @@ class LinearSystemSolver:
     def _equilibrated_solve(
             cls, A: csr_matrix, b: np.ndarray) -> np.ndarray:
         """Solve ``A x = b`` using symmetric Jacobi equilibration."""
-        # S = diag(|A_ii|^(-1/2))
-        diag_A = np.abs(A.diagonal())
-        scale_A = max(1.0, float(diag_A.max(initial=0.0)))
-        floor = np.finfo(float).eps*scale_A
-        inv_sqrt = 1.0/np.sqrt(np.maximum(diag_A, floor))
-        S = diags(inv_sqrt, format="csr")
-
-        # S A S y = S b
-        A_eq = (S @ A @ S).tocsr()
-        b_eq = inv_sqrt*b
+        A_eq, b_eq, inv_sqrt = _equilibrated_system(A, b)
         y = cls._sparse_solve(A_eq, b_eq)
-
-        # x = S y
         return inv_sqrt*y
 
     def solve(
@@ -118,20 +145,7 @@ class LinearSystemSolver:
         else:
             x = self._sparse_solve(A, b)
 
-        # r = A x - b
-        r = np.asarray(A @ x-b, dtype=float).reshape(-1)
-        norm_r = float(np.linalg.norm(r))
-
-        # r_rel = ||r|| / max(||b||, 1)
-        scale_b = max(float(np.linalg.norm(b)), 1.0)
-        rel_r = norm_r/scale_b
-        return AlgebraicSolveResult(
-            solution=x,
-            residual=r,
-            residual_norm=norm_r,
-            relative_residual=rel_r,
-            converged=rel_r <= self.residual_tolerance,
-        )
+        return _solve_result(A, b, x, self.residual_tolerance)
 
 
 class KrylovLinearSystemSolver:
@@ -160,13 +174,7 @@ class KrylovLinearSystemSolver:
         if A.shape[0] == 0:
             x = np.zeros(0)
         else:
-            diag_A = np.abs(A.diagonal())
-            scale_A = max(1.0, float(diag_A.max(initial=0.0)))
-            floor = np.finfo(float).eps*scale_A
-            inv_sqrt = 1.0/np.sqrt(np.maximum(diag_A, floor))
-            A_eq = (diags(inv_sqrt, format="csr")
-                    @ A @ diags(inv_sqrt, format="csr")).tocsr()
-            b_eq = inv_sqrt*b
+            A_eq, b_eq, inv_sqrt = _equilibrated_system(A, b)
             y, info = minres(
                 A_eq, b_eq,
                 rtol=self.krylov_tolerance,
@@ -177,16 +185,7 @@ class KrylovLinearSystemSolver:
                 raise np.linalg.LinAlgError(
                     f"MINRES failed with status {info}")
             x = inv_sqrt*np.asarray(y, dtype=float).reshape(-1)
-        r = np.asarray(A @ x-b, dtype=float).reshape(-1)
-        norm_r = float(np.linalg.norm(r))
-        rel_r = norm_r/max(float(np.linalg.norm(b)), 1.0)
-        return AlgebraicSolveResult(
-            solution=x,
-            residual=r,
-            residual_norm=norm_r,
-            relative_residual=rel_r,
-            converged=rel_r <= self.residual_tolerance,
-        )
+        return _solve_result(A, b, x, self.residual_tolerance)
 
 
 class PardisoLinearSystemSolver:
@@ -211,25 +210,10 @@ class PardisoLinearSystemSolver:
         if A.shape[0] == 0:
             x = np.zeros(0)
         else:
-            diag_A = np.abs(A.diagonal())
-            scale_A = max(1.0, float(diag_A.max(initial=0.0)))
-            floor = np.finfo(float).eps*scale_A
-            inv_sqrt = 1.0/np.sqrt(np.maximum(diag_A, floor))
-            S = diags(inv_sqrt, format="csr")
-            A_eq = (S @ A @ S).tocsr()
-            b_eq = inv_sqrt*b
+            A_eq, b_eq, inv_sqrt = _equilibrated_system(A, b)
             y = pardiso_spsolve(A_eq, b_eq)
             x = inv_sqrt*np.asarray(y, dtype=float).reshape(-1)
-        r = np.asarray(A @ x-b, dtype=float).reshape(-1)
-        norm_r = float(np.linalg.norm(r))
-        rel_r = norm_r/max(float(np.linalg.norm(b)), 1.0)
-        return AlgebraicSolveResult(
-            solution=x,
-            residual=r,
-            residual_norm=norm_r,
-            relative_residual=rel_r,
-            converged=rel_r <= self.residual_tolerance,
-        )
+        return _solve_result(A, b, x, self.residual_tolerance)
 
 
 class TaichiLinearSystemSolver:
@@ -350,24 +334,9 @@ class TaichiLinearSystemSolver:
         if A.shape[0] == 0:
             x = np.zeros(0)
         elif self.equilibrate:
-            diag_A = np.abs(A.diagonal())
-            scale_A = max(1.0, float(diag_A.max(initial=0.0)))
-            floor = np.finfo(float).eps*scale_A
-            inv_sqrt = 1.0/np.sqrt(np.maximum(diag_A, floor))
-            S = diags(inv_sqrt, format="csr")
-            A_eq = (S @ A @ S).tocsr()
-            y = self._taichi_solve(A_eq, inv_sqrt*b)
+            A_eq, b_eq, inv_sqrt = _equilibrated_system(A, b)
+            y = self._taichi_solve(A_eq, b_eq)
             x = inv_sqrt*y
         else:
             x = self._taichi_solve(A, b)
-
-        r = np.asarray(A @ x-b, dtype=float).reshape(-1)
-        norm_r = float(np.linalg.norm(r))
-        rel_r = norm_r/max(float(np.linalg.norm(b)), 1.0)
-        return AlgebraicSolveResult(
-            solution=x,
-            residual=r,
-            residual_norm=norm_r,
-            relative_residual=rel_r,
-            converged=rel_r <= self.residual_tolerance,
-        )
+        return _solve_result(A, b, x, self.residual_tolerance)

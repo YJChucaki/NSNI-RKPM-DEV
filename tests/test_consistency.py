@@ -48,6 +48,41 @@ def regular_model(points_per_axis=7):
 
 
 class TestConsistencyConditions(unittest.TestCase):
+    def test_shape_data_packs_ragged_fields_with_shared_offsets(self):
+        data = ShapeFunctionData(
+            supports=(np.array([0, 2]), np.array([1, 2, 3])),
+            values=(np.array([0.4, 0.6]), np.array([0.2, 0.3, 0.5])),
+            gradients=(np.ones((2, 2)), np.full((3, 2), 2.0)),
+            hessians=(np.ones((2, 2, 2)), np.full((3, 2, 2), 3.0)),
+            third_derivatives=(
+                np.ones((2, 2, 2, 2)),
+                np.full((3, 2, 2, 2), 4.0)),
+        )
+
+        np.testing.assert_array_equal(data.offsets, [0, 2, 5])
+        np.testing.assert_array_equal(data.support_sizes, [2, 3])
+        self.assertEqual(data.point_slice(-1), slice(2, 5))
+        for flat, views in (
+                (data.flat_supports, data.supports),
+                (data.flat_values, data.values),
+                (data.flat_gradients, data.gradients),
+                (data.flat_hessians, data.hessians),
+                (data.flat_third_derivatives, data.third_derivatives)):
+            self.assertFalse(flat.flags.writeable)
+            self.assertTrue(all(np.shares_memory(view, flat) for view in views))
+
+    def test_shape_data_rejects_fields_that_do_not_follow_support_offsets(self):
+        supports = (np.array([0, 1]), np.array([2]),)
+        values = (np.ones(2), np.ones(1))
+        with self.assertRaisesRegex(ValueError, "gradients count"):
+            ShapeFunctionData(
+                supports=supports, values=values,
+                gradients=(np.ones((2, 2)),))
+        with self.assertRaisesRegex(ValueError, "point 1"):
+            ShapeFunctionData(
+                supports=supports, values=values,
+                gradients=(np.ones((2, 2)), np.ones((2, 2))))
+
     def test_linear_patch_satisfies_every_condition(self):
         evaluation, source = linear_patch_evaluation()
 

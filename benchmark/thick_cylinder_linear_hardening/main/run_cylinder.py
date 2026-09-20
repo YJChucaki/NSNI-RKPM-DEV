@@ -5,7 +5,7 @@ Simplified workflow:
 2. Apply boundary conditions and solve incrementally
 3. Export results
 
-All physical computations (pressure force, displacement extraction) are in this file.
+Natural boundary loads are assembled through the shared assemble interface.
 """
 
 from __future__ import annotations
@@ -23,15 +23,32 @@ SRC_ROOT = PROJECT_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-from assemble import SmallStrainPlasticityRKPMAssembler
-from solvers import SmallStrainNewtonOptions, SmallStrainNewtonSolver
+from assemble import SmallStrainPlasticityRKPMAssembler, assemble_boundary_load
+from solvers.constraints import NonlinearConstraintHandler, load_scaled_displacement
+from solvers import (
+    SmallStrainNewtonConvergenceError,
+    SmallStrainNewtonOptions,
+    SmallStrainNewtonSolver,
+    build_prescribed_displacement,
+    merge_fixed_dof_constraints,
+)
 
 # Handle both module and script imports
 try:
-    from .import_cylinder import CylinderConfig, CylinderModel, import_cylinder
+    from .import_cylinder import (
+        METHOD_MODES,
+        CylinderConfig,
+        CylinderModel,
+        import_cylinder,
+    )
     from .output_cylinder import StepResult, CaseResult, export_results
 except ImportError:
-    from import_cylinder import CylinderConfig, CylinderModel, import_cylinder
+    from import_cylinder import (
+        METHOD_MODES,
+        CylinderConfig,
+        CylinderModel,
+        import_cylinder,
+    )
     from output_cylinder import StepResult, CaseResult, export_results
 
 
@@ -40,65 +57,19 @@ except ImportError:
 # ============================================================
 
 MESH_DIR = CASE_ROOT / "mesh"
-RESULT_DIR = CASE_ROOT / "results"
-VTU_DIR = CASE_ROOT / "vtu_output"
+RESULT_DIR = CASE_ROOT / "results"/"results0918"
+VTU_DIR = CASE_ROOT / "vtu_output"/"vtu_output0918"
+
+# Select the default case here when running this file directly.
+# Command-line arguments still override these values:
+#   python run_cylinder.py <mesh-file> <method>
+SELECTED_MESH = "cylinder_fine.msh"
+SELECTED_METHOD = "NIRKPM"
 
 
 # ============================================================
 # PHYSICS COMPUTATIONS (moved from output_cylinder.py)
 # ============================================================
-
-
-def _compute_pressure_force(
-    nodes: np.ndarray,
-    inner_nodes: np.ndarray,
-    pressure: float,
-    dim: int = 2
-) -> np.ndarray:
-    """Compute nodal forces from internal pressure on quarter cylinder.
-    
-    Args:
-        nodes: Node coordinates (n_nodes, 2)
-        inner_nodes: Indices of inner wall nodes
-        pressure: Internal pressure (positive = outward)
-        dim: Dimension (2 for plane strain)
-        
-    Returns:
-        Force vector (n_dofs,)
-    """
-    n_nodes = len(nodes)
-    force = np.zeros(n_nodes * dim)
-    
-    # Sort inner nodes by angle
-    inner_coords = nodes[inner_nodes]
-    angles = np.arctan2(inner_coords[:, 1], inner_coords[:, 0])
-    sorted_idx = np.argsort(angles)
-    sorted_nodes = inner_nodes[sorted_idx]
-    sorted_coords = inner_coords[sorted_idx]
-    
-    # Integrate pressure over segments
-    n_inner = len(sorted_nodes)
-    for i in range(n_inner - 1):
-        i_node = sorted_nodes[i]
-        j_node = sorted_nodes[i + 1]
-        i_coord = sorted_coords[i]
-        j_coord = sorted_coords[i + 1]
-        
-        # Segment properties
-        midpoint = 0.5 * (i_coord + j_coord)
-        length = np.linalg.norm(j_coord - i_coord)
-        
-        # Outward normal at midpoint
-        normal = midpoint / np.linalg.norm(midpoint)
-        
-        # Segment force (negative normal because pressure pushes outward)
-        segment_force = pressure * length * (-normal)
-        
-        # Distribute to nodes
-        force[i_node * dim : i_node * dim + 2] += 0.5 * segment_force
-        force[j_node * dim : j_node * dim + 2] += 0.5 * segment_force
-    
-    return force
 
 
 def _extract_radial_displacement(
@@ -109,37 +80,19 @@ def _extract_radial_displacement(
     """Extract average radial displacement at inner wall.
     
     Args:
-        displacement: Displacement coefficients (n_dofs,) or (n_nodes, dim)
+        displacement: Displacement coefficients (n_nodes, 2)
         inner_nodes: Indices of inner wall nodes
         nodes: Node coordinates (n_nodes, dim)
         
     Returns:
         Average radial displacement (positive = outward)
     """
-    dim = 2
-    n_inner = len(inner_nodes)
-    u_r_sum = 0.0
-    
-    # Handle both (n_nodes, dim) and flat (n_dofs,) formats
-    if displacement.ndim == 2:
-        for node in inner_nodes:
-            coord = nodes[node]
-            r = np.linalg.norm(coord)
-            if r > 1e-12:
-                n_vec = coord / r
-                u_r = np.dot(displacement[node], n_vec)
-                u_r_sum += u_r
-    else:
-        for node in inner_nodes:
-            coord = nodes[node]
-            r = np.linalg.norm(coord)
-            if r > 1e-12:
-                n_vec = coord / r
-                u_node = displacement[node * dim : node * dim + 2]
-                u_r = np.dot(u_node, n_vec)
-                u_r_sum += u_r
-    
-    return u_r_sum / n_inner if n_inner > 0 else 0.0
+    inner_coordinates = nodes[inner_nodes]
+    radial_directions = inner_coordinates / np.linalg.norm(
+        inner_coordinates, axis=1, keepdims=True)
+    radial_displacements = np.sum(
+        displacement[inner_nodes] * radial_directions, axis=1)
+    return float(np.mean(radial_displacements))
 
 
 # ============================================================
@@ -155,7 +108,7 @@ def solve_cylinder(
     """Solve linear hardening cylinder benchmark.
     
     Complete workflow:
-    1. Build boundary conditions (inlined)
+    1. Build boundary conditions from named physical groups
     2. Create assembler and solver
     3. Incremental loading loop
     4. Export results at selected steps
@@ -181,37 +134,61 @@ def solve_cylinder(
         print(f"q_lim: {config.q_lim:.2f} MPa")
         
     # --------------------------------------------------------
-    # 1. Build boundary conditions (inlined - no separate function)
+    # 1. Build boundary conditions
     # --------------------------------------------------------
-    
-    # x=0 symmetry: u_x = 0
-    x_sym_dofs = model.x_symmetry_nodes * dim + 0
-    
-    # y=0 symmetry: u_y = 0
-    y_sym_dofs = model.y_symmetry_nodes * dim + 1
-    
-    # Combine and create BC arrays
-    bc_dofs = np.concatenate([x_sym_dofs, y_sym_dofs])
-    bc_values = np.zeros(len(bc_dofs))
+
+    fixed = merge_fixed_dof_constraints(
+        build_prescribed_displacement(
+            model.model,
+            physical_group="x_symmetry",
+            components=(0,),
+            displacement=0.0,
+        ),
+        build_prescribed_displacement(
+            model.model,
+            physical_group="y_symmetry",
+            components=(1,),
+            displacement=0.0,
+        ),
+    )
     
     # --------------------------------------------------------
     # 2. Create assembler and solver
     # --------------------------------------------------------
-    
+
+    approximation = model.rkpm.evaluate(model.model, model.model.nodes)
+
     assembler = SmallStrainPlasticityRKPMAssembler(
         model=model.model,
         material=model.material,
-        approximation=model.rkpm,
-        integration=model.integration,
+        approximation=approximation,
+        stabilization_mode=METHOD_MODES[config.method][0],
+        stabilization_scale=(
+            METHOD_MODES[config.method][1]*config.stabilization_scale),
     )
     
     solver_options = SmallStrainNewtonOptions(
-        max_iterations=config.max_iterations,
+        load_steps=config.n_steps,
+        load_step_exponent=0.5,
+        maximum_iterations=config.max_iterations,
         residual_tolerance=config.residual_tolerance,
     )
-    
+
+    reference_internal_pressure = config.load_factors[-1] * config.q_lim
+    reference_external_force = assemble_boundary_load(
+        model.geometry,
+        physical_group="inner_wall",
+        pressure=reference_internal_pressure,
+    )
+
     solver = SmallStrainNewtonSolver(
         assembler=assembler,
+        reference_external_force=reference_external_force,
+        constraints=NonlinearConstraintHandler(
+            assembler.num_dofs,
+            fixed_dofs=fixed.dofs,
+            prescribed_values=load_scaled_displacement(fixed.values),
+        ),
         options=solver_options,
     )
     
@@ -221,6 +198,12 @@ def solve_cylinder(
     
     steps = []
     t_start = time.time()
+    # Previous values are the converged n state in equations (136)-(190).
+    previous_displacement = np.zeros((model.n_nodes, dim))
+    previous_internal_force = np.zeros_like(reference_external_force)
+    previous_external_force = np.zeros_like(reference_external_force)
+    cumulative_internal_work = 0.0
+    cumulative_external_work = 0.0
     
     if verbose:
         print(f"\nIncremental Solving:")
@@ -228,80 +211,113 @@ def solve_cylinder(
               f"{'max(εᵖ)':<12} {'N_plastic':<10} {'Iter':<6} {'VTU':<5}")
         print("-" * 90)
     
-    for i, load_factor in enumerate(config.load_factors, start=1):
-        try:
-            # Pressure for this step
-            pressure = load_factor * config.q_lim
-            
-            # Compute pressure force (using local function)
-            force = _compute_pressure_force(
-                model.nodes,
-                model.inner_wall_nodes,
-                pressure,
-                dim
+    solver_converged = True
+    try:
+        solution = solver.solve()
+        committed_displacements = solution.committed_displacements
+        committed_states = solution.committed_states
+        iterations = solution.iterations
+    except SmallStrainNewtonConvergenceError as error:
+        solver_converged = False
+        committed_displacements = error.committed_displacements
+        committed_states = error.committed_states
+        iterations = error.iterations
+        if verbose:
+            print(f"FAILED: {error}")
+
+    committed_steps = zip(
+        config.load_factors,
+        committed_displacements,
+        committed_states,
+    )
+    for step_number, step_data in enumerate(committed_steps, start=1):
+        load_factor, displacement, material_state = step_data
+        # Pressure for this step
+        internal_pressure = load_factor * config.q_lim
+
+        global_iteration_count = sum(
+            item.load_step == step_number for item in iterations)
+        step_iterations = [
+            item for item in iterations if item.load_step == step_number]
+        residual_norm = (step_iterations[-1].residual_norm
+                         if step_iterations else float('nan'))
+        previous_material_state = (
+            committed_states[step_number - 2]
+            if step_number > 1 else assembler.initial_state())
+        displacement_increment = (
+            displacement - previous_displacement).reshape(-1)
+        internal_force = assembler.assemble(
+            displacement_increment,
+            previous_material_state,
+            external_force=np.zeros_like(reference_external_force),
+        ).internal_force
+        normalized_load_factor = load_factor / config.load_factors[-1]
+        external_force = normalized_load_factor * reference_external_force
+        cumulative_internal_work += 0.5 * float(np.dot(
+            displacement_increment,
+            previous_internal_force + internal_force))
+        cumulative_external_work += 0.5 * float(np.dot(
+            displacement_increment,
+            previous_external_force + external_force))
+
+        # Extract results (using local function)
+        inner_radial_displacement = _extract_radial_displacement(
+            displacement, model.inner_wall_nodes, model.nodes)
+
+        # Plastic statistics
+        equivalent_plastic_strain = material_state.equivalent_plastic_strain
+        max_equivalent_plastic_strain = float(
+            np.max(equivalent_plastic_strain))
+        n_plastic_points = int(np.sum(equivalent_plastic_strain > 1e-8))
+
+        # Store step result
+        step_result = StepResult(
+            step=step_number,
+            load_factor=load_factor,
+            pressure=internal_pressure,
+            displacement=displacement,
+            state=material_state,
+            u_r_inner=inner_radial_displacement,
+            max_plastic_strain=max_equivalent_plastic_strain,
+            n_plastic_points=n_plastic_points,
+            n_iterations=global_iteration_count,
+            residual_norm=residual_norm,
+            internal_work=cumulative_internal_work,
+            external_work=cumulative_external_work,
+        )
+        steps.append(step_result)
+        previous_displacement = displacement.copy()
+        previous_internal_force = internal_force
+        previous_external_force = external_force
+
+        # Export VTU if requested
+        vtu_marker = ""
+        if export_vtu and step_number in config.vtu_export_steps:
+            try:
+                from .output_cylinder import export_step_to_vtu, export_plastic_strain_to_txt
+            except ImportError:
+                from output_cylinder import export_step_to_vtu, export_plastic_strain_to_txt
+
+            temp_result = CaseResult(
+                model=model,
+                steps=[step_result],
+                converged=False,
             )
-            
-            # Solve
-            u, state, converged, n_iter = solver.solve(
-                external_force=force,
-                bc_dofs=bc_dofs,
-                bc_values=bc_values,
-            )
-            
-            if not converged:
-                if verbose:
-                    print(f"{i:<6} FAILED: Newton did not converge")
-                break
-            
-            # Extract results (using local function)
-            u_r = _extract_radial_displacement(u, model.inner_wall_nodes, model.nodes)
-            
-            # Plastic statistics
-            max_ep = float(np.max(state.equivalent_plastic_strain))
-            n_plastic = int(np.sum(state.equivalent_plastic_strain > 1e-8))
-            
-            # Store step result
-            step_result = StepResult(
-                step=i,
-                load_factor=load_factor,
-                pressure=pressure,
-                displacement=u,
-                state=state,
-                u_r_inner=u_r,
-                max_plastic_strain=max_ep,
-                n_plastic_points=n_plastic,
-                n_iterations=n_iter,
-            )
-            steps.append(step_result)
-            
-            # Export VTU if requested
-            vtu_marker = ""
-            if export_vtu and i in config.vtu_export_steps:
-                try:
-                    from .output_cylinder import export_step_to_vtu, export_plastic_strain_to_txt
-                except ImportError:
-                    from output_cylinder import export_step_to_vtu, export_plastic_strain_to_txt
-                    
-                temp_result = CaseResult(
-                    model=model,
-                    steps=[step_result],
-                    converged=False,
-                )
-                export_step_to_vtu(temp_result, step_result, VTU_DIR)
-                export_plastic_strain_to_txt(temp_result, step_result, VTU_DIR)
-                vtu_marker = "[VTU]"
-            
-            if verbose:
-                print(f"{i:<6} {load_factor:<10.4f} {pressure:<12.2f} {u_r:<14.6e} "
-                      f"{max_ep:<12.6e} {n_plastic:<10} {n_iter:<6} {vtu_marker:<5}")
-            
-        except Exception as e:
-            if verbose:
-                print(f"{i:<6} FAILED: {str(e)[:60]}")
-            break
+            export_step_to_vtu(temp_result, step_result, VTU_DIR)
+            export_plastic_strain_to_txt(temp_result, step_result, VTU_DIR)
+            vtu_marker = "[VTU]"
+
+        if verbose:
+            print(
+                f"{step_number:<6} {load_factor:<10.4f} "
+                f"{internal_pressure:<12.2f} "
+                f"{inner_radial_displacement:<14.6e} "
+                f"{max_equivalent_plastic_strain:<12.6e} "
+                f"{n_plastic_points:<10} {global_iteration_count:<6} "
+                f"{vtu_marker:<5}")
     
     t_elapsed = time.time() - t_start
-    converged = len(steps) == config.n_steps
+    converged = solver_converged and len(steps) == config.n_steps
     
     if verbose:
         print("-" * 90)
@@ -380,8 +396,8 @@ def run_benchmark(
 
 
 if __name__ == '__main__':
-    mesh = 'cylinder_fine.msh'
-    method = 'NIRKPM'
+    mesh = SELECTED_MESH
+    method = SELECTED_METHOD
     
     if len(sys.argv) > 1:
         mesh = sys.argv[1]

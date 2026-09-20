@@ -19,7 +19,7 @@ from approximation.meshfree.rkpm2d import RKPM2D, RKPMOptions
 from core import ComputationalModel
 from integration import NodalIntegrationData
 from materials.j2_saturation import J2SaturationPlasticity
-from preprocessing import MeshData, build_model
+from preprocessing import CellBlock, MeshData, build_model
 from preprocessing.nodal_integration import (
     nodal_integration_from_mesh,
     mesh_characteristic_spacing,
@@ -61,6 +61,7 @@ class CylinderConfig:
     
     # RKPM
     horizon_factor: float = 1.8
+    stabilization_scale: float = 0.1
     
     # Solver
     max_iterations: int = 100
@@ -111,7 +112,9 @@ class CylinderModel:
     config: CylinderConfig
     
     # Core components
+    geometry: MeshData                  # Mesh topology and physical groups
     nodes: np.ndarray                    # (n_nodes, 2)
+    cells: tuple[CellBlock, ...]
     model: ComputationalModel
     integration: NodalIntegrationData
     rkpm: RKPM2D
@@ -198,7 +201,9 @@ def import_cylinder(config: CylinderConfig) -> CylinderModel:
     # Create flat model
     cylinder_model = CylinderModel(
         config=config,
+        geometry=geometry,
         nodes=nodes,
+        cells=geometry.cells,
         model=model,
         integration=nodal_data,
         rkpm=rkpm,

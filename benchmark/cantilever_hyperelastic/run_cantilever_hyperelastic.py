@@ -25,6 +25,7 @@ from assemble import TotalLagrangianRKPMAssembler  # noqa: E402
 from core import ComputationalModel  # noqa: E402
 from integration import NodalIntegrationData  # noqa: E402
 from materials import NeoHookean  # noqa: E402
+from solvers.constraints import NonlinearConstraintHandler
 from solvers import (  # noqa: E402
     LoadSteppedNewtonSolver,
     NewtonOptions,
@@ -450,14 +451,18 @@ def main():
     solver = LoadSteppedNewtonSolver(
         assembler,
         reference_external_force=external_force,
-        fixed_dofs=fixed_dofs,
+        constraints=NonlinearConstraintHandler(
+            assembler.num_dofs,
+            fixed_dofs=fixed_dofs,
+        ),
         options=NewtonOptions(
-            load_steps=arguments.load_steps,
-            load_step_exponent=arguments.load_step_exponent,
-            use_secant_predictor=arguments.load_predictor,
-            maximum_iterations=arguments.max_iterations,
-            residual_tolerance=arguments.residual_tolerance,
-            increment_tolerance=arguments.increment_tolerance))
+        load_steps=arguments.load_steps,
+        load_step_exponent=arguments.load_step_exponent,
+        use_secant_predictor=arguments.load_predictor,
+        maximum_iterations=arguments.max_iterations,
+        residual_tolerance=arguments.residual_tolerance,
+        increment_tolerance=arguments.increment_tolerance),
+    )
 
     result = solver.solve()
     displacement = reconstruct_displacement(

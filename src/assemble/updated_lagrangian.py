@@ -50,7 +50,6 @@ second displacement derivatives through ``P`` without altering DEV Taylor.
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 
 import numpy as np
@@ -63,63 +62,24 @@ from formulations.updated_lagrangian.kinematics import (
     deviatoric,
     spatial_shape_kinematics,
 )
-from . import numba_punch
-from . import taichi_updated_lagrangian
 from core.tensor import strain_to_voigt, stress_from_voigt
 from materials.updated_lagrangian import (
     UpdatedLagrangianNeoHookean,
-    UpdatedLagrangianPunchNeoHookean,
 )
 from integration.quadrature import (
     resolve_quadrature,
     validate_quadrature_evaluation,
 )
 from .elasticity import assemble_model_body_force
+from .updated_lagrangian_backend import (
+    ASSEMBLY_BACKENDS, AUTO_ASSEMBLY_THREADS,
+    available_cpu_count, resolve_assembly_threads, configure_compiled_backend,
+)
 from .fbar import (
     FBarDomainSet,
     FBarProjectionState,
     reconstruct_fbar_deformation_gradients,
 )
-
-
-ASSEMBLY_BACKENDS = ("python", "numba", "taichi_cpu")
-
-AUTO_ASSEMBLY_THREADS = 0
-"""Sentinel for ``assembly_threads``: use every CPU available to the process."""
-
-
-def available_cpu_count() -> int:
-    """Return the CPUs this process may actually use.
-
-    ``os.cpu_count()`` ignores the scheduler and cgroup restrictions that
-    apply to the current process, so an affinity query is preferred whenever
-    the platform provides one.
-    """
-    if hasattr(os, "sched_getaffinity"):
-        try:
-            available = len(os.sched_getaffinity(0))
-        except OSError:  # pragma: no cover - platform-specific failure
-            available = 0
-        if available > 0:
-            return available
-    return max(1, int(os.cpu_count() or 1))
-
-
-def resolve_assembly_threads(assembly_threads: int) -> int:
-    """Turn an ``assembly_threads`` request into a concrete worker count.
-
-    ``0`` selects every CPU available to the process; a positive value is
-    honoured as-is.  Resolution happens once, at assembler construction, so
-    the value handed to Taichi/Numba is always explicit.
-    """
-    requested = int(assembly_threads)
-    if requested == AUTO_ASSEMBLY_THREADS:
-        return available_cpu_count()
-    if requested < 0:
-        raise ValueError(
-            "assembly_threads must be non-negative "
-            "(0 selects all available CPUs)")
-    return requested
 
 
 @dataclass(frozen=True)
@@ -216,12 +176,18 @@ class UpdatedLagrangianRKPMAssembler:
         self.model = model
         self.quadrature = quadrature
         self.approximation = approximation
-        self.supports = [
-            np.asarray(item, dtype=int) for item in approximation.supports]
-        self.gradients = [
-            np.asarray(item, dtype=float) for item in approximation.gradients]
-        self.hessians = [
-            np.asarray(item, dtype=float) for item in approximation.hessians]
+        shape_data = approximation.shape_data
+        if shape_data.flat_gradients is None or shape_data.flat_hessians is None:
+            raise ValueError(
+                "updated-Lagrangian assembly requires gradients and Hessians")
+        self.support_offsets = shape_data.offsets
+        self.flat_supports = shape_data.flat_supports
+        self.flat_gradients = shape_data.flat_gradients
+        self.flat_hessians = shape_data.flat_hessians
+        self.maximum_support = int(np.max(np.diff(self.support_offsets)))
+        self.supports = shape_data.supports
+        self.gradients = shape_data.gradients
+        self.hessians = shape_data.hessians
         self.integration_volume = quadrature.weights.copy()
         self.centered_second_moment = quadrature.second_moments.copy()
         self.material = material
@@ -273,64 +239,7 @@ class UpdatedLagrangianRKPMAssembler:
             self._local_dofs(support) for support in self.supports)
         self._build_fbar_supports()
         self._build_block_sparsity()
-        self._configure_compiled_backend()
-
-    def _configure_compiled_backend(self) -> None:
-        if self.fbar_domains is not None:
-            if self.assembly_backend not in ("auto", "python"):
-                raise ValueError(
-                    "nonlocal volumetric projection currently requires the "
-                    "python assembly backend")
-            self.use_compiled_assembly = False
-            self.assembly_backend_used = "python"
-            return
-        common_compiled_geometry = (
-            self.quadrature.is_nodal
-            and self.dimension == 3
-            and np.array_equal(
-                self.integration_indices, np.arange(self.num_nodes)))
-        numba_supported = (
-            common_compiled_geometry
-            and isinstance(self.material, UpdatedLagrangianPunchNeoHookean))
-        taichi_supported = (
-            common_compiled_geometry
-            and isinstance(self.material, UpdatedLagrangianNeoHookean))
-        if self.assembly_backend == "numba" and not numba_punch.AVAILABLE:
-            raise ImportError(
-                "the numba assembly backend requires the optional 'numba' package")
-        if self.assembly_backend == "numba" and not numba_supported:
-            raise ValueError(
-                "the numba backend currently supports only the 3-D punch material")
-        if self.assembly_backend in ("taichi_cpu", "taichi_cuda"):
-            if not taichi_supported:
-                raise ValueError(
-                    "the Taichi backend requires a 3-D updated-Lagrangian "
-                    "Neo-Hookean model with one integration point per node")
-            if not taichi_updated_lagrangian.AVAILABLE:
-                raise ImportError(
-                    "the selected Taichi assembly backend requires the optional "
-                    "'taichi' package")
-            self._build_packed_assembly_data()
-            self._taichi_backend = (
-                taichi_updated_lagrangian.TaichiUpdatedLagrangianBackend(
-                    "cpu" if self.assembly_backend == "taichi_cpu" else "cuda",
-                    self,
-                )
-            )
-            self.use_compiled_assembly = False
-            self.assembly_backend_used = self.assembly_backend
-            return
-        self.use_compiled_assembly = (
-            numba_supported and numba_punch.AVAILABLE
-            and self.assembly_backend != "python")
-        self.assembly_backend_used = (
-            "numba" if self.use_compiled_assembly else "python")
-        if not self.use_compiled_assembly:
-            return
-
-        self.assembly_threads = numba_punch.set_num_threads(
-            self.assembly_threads)
-        self._build_packed_assembly_data()
+        configure_compiled_backend(self)
 
     def _build_fbar_supports(self) -> None:
         """Cache every target domain's RKPM support union and global DOF map."""
@@ -359,26 +268,6 @@ class UpdatedLagrangianRKPMAssembler:
     def available_assembly_backends(self) -> tuple[str, ...]:
         """Return the stable backend names accepted by the public API."""
         return ASSEMBLY_BACKENDS
-
-    def _build_packed_assembly_data(self) -> None:
-        """Build contiguous support arrays shared by compiled backends."""
-        self.support_sizes = np.asarray(
-            [support.size for support in self.supports], dtype=np.int64)
-        maximum_support = int(np.max(self.support_sizes))
-        self.packed_supports = np.full(
-            (self.num_points, maximum_support), -1, dtype=np.int64)
-        self.packed_gradients = np.zeros(
-            (self.num_points, maximum_support, 3), dtype=float)
-        self.packed_hessians = np.zeros(
-            (self.num_points, maximum_support, 3, 3), dtype=float)
-        for point, support in enumerate(self.supports):
-            size = support.size
-            self.packed_supports[point, :size] = support
-            self.packed_gradients[point, :size] = self.gradients[point]
-            self.packed_hessians[point, :size] = self.hessians[point]
-        self.packed_supports = np.ascontiguousarray(self.packed_supports)
-        self.packed_gradients = np.ascontiguousarray(self.packed_gradients)
-        self.packed_hessians = np.ascontiguousarray(self.packed_hessians)
 
     def _build_block_sparsity(self) -> None:
         """Precompute the block graph and every cell-to-BSR scatter index.
@@ -709,6 +598,8 @@ class UpdatedLagrangianRKPMAssembler:
     def _assemble_compiled_punch(
             self, u, f_ext, need_tangent):
         """Evaluate point chunks in parallel, then reduce without races."""
+        from . import numba_punch
+
         f_int = np.zeros(self.num_dofs)
         if need_tangent:
             self._tangent_data.fill(0.0)
@@ -723,8 +614,8 @@ class UpdatedLagrangianRKPMAssembler:
         for start in range(0, self.num_points, self.assembly_chunk_size):
             stop = min(self.num_points, start+self.assembly_chunk_size)
             common = (
-                u, self.packed_supports, self.support_sizes,
-                self.packed_gradients, self.packed_hessians,
+                u, self.support_offsets, self.flat_supports,
+                self.flat_gradients, self.flat_hessians, self.maximum_support,
                 self.integration_volume, self.centered_second_moment,
                 self.material.shear_modulus, self.material.lame_lambda,
                 self.stabilization_scale, channel, start, stop)
@@ -741,7 +632,7 @@ class UpdatedLagrangianRKPMAssembler:
                     f"integration point {invalid} has non-positive "
                     f"deformation Jacobian; J={J_pts[invalid-start]}")
             numba_punch.reduce_chunk(
-                start, stop, self.packed_supports, self.support_sizes,
+                start, stop, self.support_offsets, self.flat_supports,
                 self.local_block_offsets, self.local_block_positions,
                 f_pts, K_pts, need_tangent, f_int,
                 self._tangent_data)

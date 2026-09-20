@@ -15,7 +15,7 @@ is driven to zero by Newton--Raphson iterations with the consistent tangent
    K\\,\\Delta u = -R, \\qquad u \\leftarrow u + \\alpha\\,\\Delta u,
 
 where ``alpha`` is the Armijo backtracking step.  Essential boundary
-conditions are either eliminated (``fixed_dofs``), enforced with Lagrange
+conditions are either eliminated through the constraint handler, enforced with Lagrange
 multipliers in a saddle-point system
 
 .. math::
@@ -44,7 +44,7 @@ from scipy.sparse import bmat, csr_matrix, diags
 from scipy.sparse.linalg import spsolve
 
 from assemble.hyperelastic import TotalLagrangianRKPMAssembler
-from .constraints import LinearConstraints, PenaltyConstraints
+from .constraints import LinearConstraints, NonlinearConstraintHandler
 
 
 @dataclass(frozen=True)
@@ -107,47 +107,37 @@ class NewtonResult:
 class LoadSteppedNewtonSolver:
     """Newton--Raphson solver with constant linear RKPM constraints.
 
-    Ghost coefficient values are handled by ``fixed_dofs``.  Non-interpolatory
+    Ghost coefficient values are handled by ``constraints``.  Non-interpolatory
     physical boundary values should normally be supplied through
-    ``LinearConstraints`` and are solved with Lagrange multipliers.
+    ``linear_constraints`` and are solved with Lagrange multipliers.
     """
 
     def __init__(
             self,
             assembler: TotalLagrangianRKPMAssembler,
             reference_external_force: np.ndarray,
-            fixed_dofs: np.ndarray | None = None,
-            fixed_values: np.ndarray | None = None,
-            constraints: LinearConstraints | None = None,
-            penalty_constraints: PenaltyConstraints | None = None,
+            *,
+            constraints: NonlinearConstraintHandler | None = None,
+            linear_constraints: LinearConstraints | None = None,
             options: NewtonOptions | None = None):
         self.assembler = assembler
         self.reference_external_force = np.asarray(
             reference_external_force, dtype=float)
         if self.reference_external_force.shape != (assembler.num_dofs,):
             raise ValueError("reference_external_force has an invalid shape")
-        self.fixed_dofs = np.asarray(
-            [] if fixed_dofs is None else fixed_dofs, dtype=int)
-        if np.any(self.fixed_dofs < 0) or np.any(self.fixed_dofs >= assembler.num_dofs):
-            raise ValueError("fixed_dofs contain invalid indices")
-        if np.unique(self.fixed_dofs).size != self.fixed_dofs.size:
-            raise ValueError("fixed_dofs must be unique")
-        self.fixed_values = np.asarray(
-            np.zeros(self.fixed_dofs.size) if fixed_values is None else fixed_values,
-            dtype=float)
-        if self.fixed_values.shape != (self.fixed_dofs.size,):
-            raise ValueError("fixed_values must match fixed_dofs")
-        all_dofs = np.arange(assembler.num_dofs)
-        self.free_dofs = np.setdiff1d(all_dofs, self.fixed_dofs, assume_unique=True)
+        if constraints is None:
+            constraints = NonlinearConstraintHandler(assembler.num_dofs)
+        if not isinstance(constraints, NonlinearConstraintHandler):
+            raise TypeError("constraints must be a NonlinearConstraintHandler")
+        if constraints.size != assembler.num_dofs:
+            raise ValueError("constraint handler has the wrong system size")
         self.constraints = constraints
-        self.penalty_constraints = penalty_constraints
-        if constraints is not None and penalty_constraints is not None:
+        self.linear_constraints = linear_constraints
+        if linear_constraints is not None and constraints.penalty is not None:
             raise ValueError("use either multiplier or penalty constraints, not both")
-        if constraints is not None and constraints.matrix.shape[1] != assembler.num_dofs:
+        if (linear_constraints is not None
+                and linear_constraints.matrix.shape[1] != assembler.num_dofs):
             raise ValueError("constraint matrix has the wrong column count")
-        if (penalty_constraints is not None
-                and penalty_constraints.matrix.shape[1] != assembler.num_dofs):
-            raise ValueError("penalty constraint matrix has the wrong column count")
         self.options = NewtonOptions() if options is None else options
 
     def solve(self, initial_coefficients: np.ndarray | None = None) -> NewtonResult:
@@ -167,7 +157,7 @@ class LoadSteppedNewtonSolver:
             if u.shape != (
                     self.assembler.num_nodes, self.assembler.dimension):
                 raise ValueError("initial coefficients have an invalid shape")
-        n_c = 0 if self.constraints is None else self.constraints.matrix.shape[0]
+        n_c = 0 if self.linear_constraints is None else self.linear_constraints.matrix.shape[0]
         η = np.zeros(n_c)
         hist: list[NewtonIteration] = []
         u_hist: list[np.ndarray] = []
@@ -189,9 +179,7 @@ class LoadSteppedNewtonSolver:
                     β = λ/λ_prev
                     u = β*u_hist[-1]
                     η = β*η_hist[-1]
-            u_vec = u.ravel()
-            u_vec[self.fixed_dofs] = λ*self.fixed_values
-            u = u_vec.reshape(u.shape)
+            u = self.constraints.apply_prescribed_values(u, λ)
             converged = False
 
             for iteration in range(self.options.maximum_iterations+1):
@@ -201,7 +189,7 @@ class LoadSteppedNewtonSolver:
                     need_tangent=True)
                 K_T = state.tangent
                 R = state.residual
-                if self.penalty_constraints is not None:
+                if self.constraints.penalty is not None:
                     R_p, K_p = self._penalty_terms(u.ravel(), λ)
                     R = R+R_p
                     K_T = K_T+K_p
@@ -211,7 +199,7 @@ class LoadSteppedNewtonSolver:
                 scale_f = max(
                     1.0,
                     float(np.linalg.norm(
-                        λ*self.reference_external_force[self.free_dofs])))
+                        λ*self.reference_external_force[self.constraints.free_dofs])))
                 rel_R = norm_R/scale_f
                 if rel_R <= self.options.residual_tolerance:
                     hist.append(NewtonIteration(
@@ -225,7 +213,7 @@ class LoadSteppedNewtonSolver:
                 Δu, Δη = self._linear_increment(K_T, R_aug)
                 norm_Δu = float(np.linalg.norm(Δu))
                 scale_u = max(
-                    1.0, float(np.linalg.norm(u.ravel()[self.free_dofs])))
+                    1.0, float(np.linalg.norm(u.ravel()[self.constraints.free_dofs])))
                 rel_Δu = norm_Δu/scale_u
                 try:
                     α = self._line_search(u, η, Δu, Δη, λ, norm_R)
@@ -234,10 +222,7 @@ class LoadSteppedNewtonSolver:
                         f"Newton line search failed at load step {load_step} "
                         f"(factor={λ:.12g}), iteration {iteration}, "
                         f"residual={norm_R:.6e}") from error
-                u_vec = u.ravel()
-                u_vec[self.free_dofs] += α*Δu
-                u_vec[self.fixed_dofs] = λ*self.fixed_values
-                u = u_vec.reshape(u.shape)
+                u = self.constraints.update(u, Δu, α, λ)
                 η += α*Δη
                 hist.append(NewtonIteration(
                     load_step, λ, iteration, norm_R,
@@ -268,21 +253,18 @@ class LoadSteppedNewtonSolver:
         ``C u - lambda bar(u)`` is appended, forming the saddle-point
         residual ``[R_free + C^T lambda; C u - lambda bar(u)]``.
         """
-        R_f = R[self.free_dofs].copy()
-        if self.constraints is None:
+        R_f = R[self.constraints.free_dofs].copy()
+        if self.linear_constraints is None:
             return R_f, np.zeros(0)
-        C = self.constraints.matrix
-        R_f += C[:, self.free_dofs].T @ η
-        R_c = C @ u-λ*self.constraints.values
+        C = self.linear_constraints.matrix
+        R_f += C[:, self.constraints.free_dofs].T @ η
+        R_c = C @ u-λ*self.linear_constraints.values
         return R_f, np.asarray(R_c).ravel()
 
     def _penalty_terms(self, u, λ):
         """Penalty residual and tangent ``alpha_p C^T C`` (see module docstring)."""
-        pen = self.penalty_constraints
-        err = pen.matrix @ u-λ*pen.values
-        R_p = pen.penalty_parameter*(pen.matrix.T @ err)
-        K_p = pen.penalty_parameter*(pen.matrix.T @ pen.matrix)
-        return np.asarray(R_p).ravel(), K_p.tocsr()
+        pen = self.constraints.penalty
+        return pen.residual(u, λ), pen.tangent
 
     def _linear_increment(self, K_T, R_aug):
         """Solve the linearized Newton system for the increment.
@@ -293,8 +275,8 @@ class LoadSteppedNewtonSolver:
         ``kappa/mu`` is large.  With multiplier constraints the saddle-point
         system of the module docstring is solved directly.
         """
-        K_ff = K_T[self.free_dofs][:, self.free_dofs]
-        if self.constraints is None:
+        K_ff = K_T[self.constraints.free_dofs][:, self.constraints.free_dofs]
+        if self.linear_constraints is None:
             # Symmetric Jacobi equilibration is essential when the bulk and
             # shear moduli are separated by several orders of magnitude.  It
             # changes only the numerical scaling, not the Newton equation.
@@ -306,13 +288,13 @@ class LoadSteppedNewtonSolver:
             R_eq = inv_sqrt*R_aug
             Δu_eq = np.asarray(spsolve(K_eq, -R_eq))
             return inv_sqrt*Δu_eq, np.zeros(0)
-        C_f = self.constraints.matrix[:, self.free_dofs]
+        C_f = self.linear_constraints.matrix[:, self.constraints.free_dofs]
         A = bmat([
             [K_ff, C_f.T],
             [C_f, None],
         ], format="csr")
         x = np.asarray(spsolve(A, -R_aug))
-        return x[:self.free_dofs.size], x[self.free_dofs.size:]
+        return x[:self.constraints.free_dofs.size], x[self.constraints.free_dofs.size:]
 
     def _line_search(
             self, u, η, Δu, Δη, λ, norm_R0):
@@ -325,12 +307,9 @@ class LoadSteppedNewtonSolver:
         also rejected and halved.
         """
         α = 1.0
-        u0 = u.ravel()
         while α >= self.options.minimum_step_length:
-            u_trial_vec = u0.copy()
-            u_trial_vec[self.free_dofs] += α*Δu
-            u_trial_vec[self.fixed_dofs] = λ*self.fixed_values
-            u_trial = u_trial_vec.reshape(u.shape)
+            u_trial = self.constraints.update(u, Δu, α, λ)
+            u_trial_vec = u_trial.ravel()
             η_trial = η+α*Δη
             try:
                 state = self.assembler.assemble(
@@ -341,7 +320,7 @@ class LoadSteppedNewtonSolver:
                 α *= self.options.line_search_reduction
                 continue
             R = state.residual
-            if self.penalty_constraints is not None:
+            if self.constraints.penalty is not None:
                 R_p, _ = self._penalty_terms(u_trial_vec, λ)
                 R = R+R_p
             R_f, R_c = self._reduced_residual(R, u_trial_vec, η_trial, λ)

@@ -20,9 +20,7 @@ from assemble.updated_lagrangian import (
     UpdatedLagrangianRKPMAssembler,
 )
 from .constraints import (
-    PenaltyConstraints,
     NonlinearConstraintHandler,
-    ULPenaltyConstraints,
 )
 from .linear import AlgebraicSolveResult, AlgebraicSystem, LinearSystemSolver
 
@@ -169,11 +167,9 @@ class UpdatedLagrangianNewtonSolver:
     def __init__(
             self, assembler: UpdatedLagrangianRKPMAssembler,
             reference_external_force: np.ndarray | None = None,
-            fixed_dofs: np.ndarray | None = None,
-            penalty_constraints: PenaltyConstraints | ULPenaltyConstraints | None = None,
+            *,
             options: ULNewtonOptions | None = None,
             iteration_callback: Callable[[ULNewtonIteration], None] | None = None,
-            prescribed_values: np.ndarray | Callable[[float], np.ndarray] | None = None,
             constraints: NonlinearConstraintHandler | None = None,
             linear_solver: object | None = None,
             residual_callback: Callable[[ULNewtonResidual], None] | None = None,
@@ -196,23 +192,13 @@ class UpdatedLagrangianNewtonSolver:
             if (self.reference_external_force.shape != (assembler.num_dofs,)
                     or not np.all(np.isfinite(self.reference_external_force))):
                 raise ValueError("reference_external_force has an invalid shape")
-        if constraints is not None:
-            if not isinstance(constraints, NonlinearConstraintHandler):
-                raise TypeError("constraints must be a NonlinearConstraintHandler")
-            if any(value is not None for value in (
-                    fixed_dofs, prescribed_values, penalty_constraints)):
-                raise ValueError(
-                    "use constraints or legacy constraint arguments, not both")
-            if constraints.size != assembler.num_dofs:
-                raise ValueError("constraint handler has the wrong system size")
-            self.constraints = constraints
-        else:
-            self.constraints = NonlinearConstraintHandler(
-                assembler.num_dofs,
-                fixed_dofs=fixed_dofs,
-                prescribed_values=prescribed_values,
-                penalty_constraints=penalty_constraints,
-            )
+        if constraints is None:
+            constraints = NonlinearConstraintHandler(assembler.num_dofs)
+        if not isinstance(constraints, NonlinearConstraintHandler):
+            raise TypeError("constraints must be a NonlinearConstraintHandler")
+        if constraints.size != assembler.num_dofs:
+            raise ValueError("constraint handler has the wrong system size")
+        self.constraints = constraints
         if linear_solver is None:
             self.linear_solver = LinearSystemSolver(equilibrate=True)
         elif not callable(getattr(linear_solver, "solve", None)):
@@ -264,37 +250,9 @@ class UpdatedLagrangianNewtonSolver:
         external = self._external_load_state(u, load_factor, need_tangent)
         state = self.assembler.assemble(
             u, external_force=external.force, need_tangent=need_tangent)
-        residual = state.residual.copy()
-        pen = self.constraints.penalty_constraints
-        if pen is not None:
-            residual += pen.residual(u.ravel(), load_factor)
+        residual = self.constraints.apply_residual(
+            state.residual, u.ravel(), load_factor)
         return external, state, residual
-
-    @property
-    def fixed_dofs(self):
-        """Compatibility view of the handler-owned fixed DOFs."""
-        return self.constraints.fixed_dofs
-
-    @property
-    def free_dofs(self):
-        """Compatibility view of the handler-owned free DOFs."""
-        return self.constraints.free_dofs
-
-    @property
-    def prescribed_values(self):
-        """Compatibility view of the handler-owned prescribed values."""
-        return self.constraints.prescribed_values
-
-    @property
-    def penalty_constraints(self):
-        """Compatibility view of the handler-owned penalty object."""
-        return self.constraints.penalty_constraints
-
-    @property
-    def _penalty_tangent(self):
-        """Compatibility view of the cached penalty tangent."""
-        penalty = self.constraints.penalty_constraints
-        return None if penalty is None else penalty.tangent
 
     def _record_iteration(self, history, item):
         history.append(item)
@@ -336,13 +294,8 @@ class UpdatedLagrangianNewtonSolver:
     def _solve_load_factor(self, u, λ, load_step, hist):
         """Newton iterations for one fixed load factor ``lambda``."""
         dof_f = self.constraints.free_dofs
-        dof_c = self.constraints.fixed_dofs
-        u_c = self.constraints.prescribed.values_at(λ)
-        pen = self.constraints.penalty_constraints
 
-        u_vec = u.ravel().copy()
-        u_vec[dof_c] = u_c
-        u = u_vec.reshape(u.shape)
+        u = self.constraints.apply_prescribed_values(u.copy(), λ)
 
         for iteration in range(self.options.maximum_iterations+1):
             # R(u_n) = f_int(u_n) + R_penalty - f_ext(u_n, lambda).
@@ -379,14 +332,12 @@ class UpdatedLagrangianNewtonSolver:
             # Assemblers are allowed to reuse their tangent buffer between
             # calls; take ownership before adding the load and penalty terms.
             K = state_K.tangent.tocsr().copy()
-            if pen is not None:
-                K = K + pen.tangent
+            K = self.constraints.apply_tangent(K)
             if external_K.tangent is not None:
                 K = K - external_K.tangent
 
             # K_ff Delta u_f = -R_f
-            K_ff = K.tocsr()[dof_f][:, dof_f]
-            sys = AlgebraicSystem(K_ff, -R_f)
+            sys = self.constraints.prepare_increment_system(K, R)
             try:
                 alg = self.linear_solver.solve(sys)
             except (RuntimeError, ValueError, np.linalg.LinAlgError) as error:
@@ -419,10 +370,7 @@ class UpdatedLagrangianNewtonSolver:
                     str(error), tuple(hist)) from error
 
             # u_{f,n+1} = u_{f,n} + alpha_n Delta u_f; u_c = u_bar
-            u_vec = u.ravel().copy()
-            u_vec[dof_f] += α*Δu
-            u_vec[dof_c] = u_c
-            u = u_vec.reshape(u.shape)
+            u = self.constraints.update(u, Δu, α, λ)
 
             self._record_iteration(hist, ULNewtonIteration(
                 load_step, λ, iteration, norm_R,
@@ -442,16 +390,10 @@ class UpdatedLagrangianNewtonSolver:
         (``det(F) <= 0``) are rejected and halved.
         """
         dof_f = self.constraints.free_dofs
-        dof_c = self.constraints.fixed_dofs
-        u_c = self.constraints.prescribed.values_at(λ)
-        pen = self.constraints.penalty_constraints
         α = 1.0
         while α >= self.options.minimum_step_length:
             # u_trial = u_n + alpha Delta u, with u_c = u_bar
-            u_trial_vec = u.ravel().copy()
-            u_trial_vec[dof_f] += α*Δu
-            u_trial_vec[dof_c] = u_c
-            u_trial = u_trial_vec.reshape(u.shape)
+            u_trial = self.constraints.update(u, Δu, α, λ)
             try:
                 _, state, R = self._residual_state(
                     u_trial, λ, need_tangent=False)
@@ -478,11 +420,9 @@ class UpdatedLagrangianArcLengthSolver:
     def __init__(
             self, assembler: UpdatedLagrangianRKPMAssembler,
             reference_external_force: np.ndarray,
-            fixed_dofs: np.ndarray | None = None,
-            penalty_constraints: PenaltyConstraints | ULPenaltyConstraints | None = None,
+            *,
             options: ULArcLengthOptions | None = None,
             iteration_callback: Callable[[ULArcLengthIteration], None] | None = None,
-            prescribed_values: np.ndarray | Callable[[float], np.ndarray] | None = None,
             constraints: NonlinearConstraintHandler | None = None,
             linear_solver: object | None = None,
             residual_load_derivative:
@@ -492,23 +432,13 @@ class UpdatedLagrangianArcLengthSolver:
             reference_external_force, dtype=float)
         if self.reference_external_force.shape != (assembler.num_dofs,):
             raise ValueError("reference_external_force has an invalid shape")
-        if constraints is not None:
-            if not isinstance(constraints, NonlinearConstraintHandler):
-                raise TypeError("constraints must be a NonlinearConstraintHandler")
-            if any(value is not None for value in (
-                    fixed_dofs, prescribed_values, penalty_constraints)):
-                raise ValueError(
-                    "use constraints or legacy constraint arguments, not both")
-            if constraints.size != assembler.num_dofs:
-                raise ValueError("constraint handler has the wrong system size")
-            self.constraints = constraints
-        else:
-            self.constraints = NonlinearConstraintHandler(
-                assembler.num_dofs,
-                fixed_dofs=fixed_dofs,
-                prescribed_values=prescribed_values,
-                penalty_constraints=penalty_constraints,
-            )
+        if constraints is None:
+            constraints = NonlinearConstraintHandler(assembler.num_dofs)
+        if not isinstance(constraints, NonlinearConstraintHandler):
+            raise TypeError("constraints must be a NonlinearConstraintHandler")
+        if constraints.size != assembler.num_dofs:
+            raise ValueError("constraint handler has the wrong system size")
+        self.constraints = constraints
         if linear_solver is None:
             self.linear_solver = LinearSystemSolver(equilibrate=True)
         elif not callable(getattr(linear_solver, "solve", None)):
@@ -527,18 +457,6 @@ class UpdatedLagrangianArcLengthSolver:
             raise TypeError("residual_load_derivative must be callable")
         self.iteration_callback = iteration_callback
         self.residual_load_derivative = residual_load_derivative
-
-    @property
-    def fixed_dofs(self):
-        return self.constraints.fixed_dofs
-
-    @property
-    def free_dofs(self):
-        return self.constraints.free_dofs
-
-    @property
-    def penalty_constraints(self):
-        return self.constraints.penalty_constraints
 
     def solve(
             self, initial_coefficients: np.ndarray | None = None,
@@ -567,7 +485,7 @@ class UpdatedLagrangianArcLengthSolver:
             u, load_factor = self._correct(
                 u, load_factor, u_base, load_base, arc_step, history)
             previous_du = (
-                u.ravel()[self.free_dofs]-u_base.ravel()[self.free_dofs])
+                u.ravel()[self.constraints.free_dofs]-u_base.ravel()[self.constraints.free_dofs])
             previous_dl = load_factor-load_base
         return ULArcLengthResult(u, load_factor, tuple(history))
 
@@ -577,7 +495,7 @@ class UpdatedLagrangianArcLengthSolver:
         """Return the radius whose tangent predictor has the requested d-lambda."""
         u = self._initial_displacement(displacement)
         _, tangent, q, _ = self._assemble(u, load_factor)
-        free = self.free_dofs
+        free = self.constraints.free_dofs
         K_ff = tangent.tocsr()[free][:, free]
         u_hat = self._solve_linear(K_ff, -q[free])
         metric = np.sqrt(
@@ -586,7 +504,7 @@ class UpdatedLagrangianArcLengthSolver:
 
     def _predictor(self, u, load_factor, previous_du, previous_dl, direction):
         _, tangent, q, _ = self._assemble(u, load_factor)
-        free = self.free_dofs
+        free = self.constraints.free_dofs
         K_ff = tangent.tocsr()[free][:, free]
         u_hat = self._solve_linear(K_ff, -q[free])
         beta = self.options.load_scale
@@ -600,7 +518,7 @@ class UpdatedLagrangianArcLengthSolver:
         return sign*du, sign*dl_abs
 
     def _correct(self, u, load_factor, u_base, load_base, arc_step, history):
-        free = self.free_dofs
+        free = self.constraints.free_dofs
         arc_length2 = self.options.arc_length**2
         for iteration in range(self.options.maximum_iterations+1):
             try:
@@ -666,7 +584,7 @@ class UpdatedLagrangianArcLengthSolver:
                     "residual_load_derivative returned an invalid shape")
         else:
             q = -self.reference_external_force.copy()
-            penalty = self.penalty_constraints
+            penalty = self.constraints.penalty_constraints
             if penalty is not None:
                 step = 1.0e-7*max(1.0, abs(load_factor))
                 rp = penalty.residual(u.ravel(), load_factor+step)

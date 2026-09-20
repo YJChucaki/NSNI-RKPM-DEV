@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from scipy.sparse import coo_matrix
 
+from solvers.constraints import NonlinearConstraintHandler
 from solvers import (  # noqa: E402
     LoadSteppedNewtonSolver,
     NewtonOptions,
@@ -35,12 +36,16 @@ class TestLoadSteppedNewton(unittest.TestCase):
         solver = LoadSteppedNewtonSolver(
             assembler,
             reference_external_force=force,
-            fixed_dofs=fixed,
+            constraints=NonlinearConstraintHandler(
+                assembler.num_dofs,
+                fixed_dofs=fixed,
+            ),
             options=NewtonOptions(
                 load_steps=2,
                 maximum_iterations=12,
                 residual_tolerance=1.0e-10,
-                increment_tolerance=1.0e-12))
+                increment_tolerance=1.0e-12),
+        )
         result = solver.solve()
         final_state = assembler.assemble(
             result.displacement_coefficients,
@@ -50,6 +55,27 @@ class TestLoadSteppedNewton(unittest.TestCase):
         self.assertGreater(result.displacement_coefficients.ravel()[free_dof], 0.0)
         self.assertTrue(result.iterations)
 
+    def test_multiplier_constraints_coexist_with_direct_handler(self):
+        from solvers import LinearConstraints
+        assembler = synthetic_plane_strain_assembler(0.0)
+        free_dof = 2
+        fixed = np.setdiff1d(np.arange(assembler.num_dofs), [free_dof])
+        matrix = coo_matrix(([1.0], ([0], [free_dof])),
+                            shape=(1, assembler.num_dofs)).tocsr()
+        solver = LoadSteppedNewtonSolver(
+            assembler, np.zeros(assembler.num_dofs),
+            constraints=NonlinearConstraintHandler(
+                assembler.num_dofs, fixed_dofs=fixed),
+            linear_constraints=LinearConstraints(matrix, np.array([0.001])),
+            options=NewtonOptions(load_steps=2, residual_tolerance=1.0e-10),
+        )
+        result = solver.solve()
+        np.testing.assert_allclose(
+            matrix @ result.displacement_coefficients.ravel(), [0.001])
+        state = assembler.assemble(result.displacement_coefficients)
+        np.testing.assert_allclose(
+            state.residual[free_dof]+result.multipliers[0], 0.0, atol=1.0e-9)
+
     def test_penalty_residual_and_tangent_are_consistent(self):
         assembler = synthetic_plane_strain_assembler(0.0)
         matrix = coo_matrix(([1.0], ([0], [0])), shape=(1, assembler.num_dofs)).tocsr()
@@ -57,8 +83,12 @@ class TestLoadSteppedNewton(unittest.TestCase):
         solver = LoadSteppedNewtonSolver(
             assembler,
             reference_external_force=np.zeros(assembler.num_dofs),
-            penalty_constraints=penalty,
-            options=NewtonOptions(load_steps=1))
+            constraints=NonlinearConstraintHandler(
+                assembler.num_dofs,
+                penalty_constraints=penalty,
+            ),
+            options=NewtonOptions(load_steps=1),
+        )
         displacement = np.zeros(assembler.num_dofs)
         displacement[0] = 0.02
         residual, tangent = solver._penalty_terms(displacement, 1.0)

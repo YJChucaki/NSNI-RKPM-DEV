@@ -58,7 +58,7 @@ from assemble.small_strain_plasticity import (
 )
 from materials.j2_saturation import J2State
 
-from .constraints import NonlinearConstraintHandler, PenaltyConstraints, ULPenaltyConstraints
+from .constraints import NonlinearConstraintHandler
 from .linear import AlgebraicSolveResult, AlgebraicSystem, LinearSystemSolver
 
 
@@ -184,18 +184,15 @@ class SmallStrainNewtonSolver:
 
     ``reference_external_force`` is the dead load at ``lambda = 1``; the load
     actually applied at each step is ``lambda * reference_external_force``.
-    Direct (fixed) DOFs are prescribed as ``lambda * fixed_values``, so a
-    displacement-controlled step is expressed with the same load factor as a
-    force-controlled one.
+    Direct DOFs use actual values from the constraint handler. Arrays are
+    constant; callbacks describe the displacement path versus load factor.
     """
 
     def __init__(
             self,
             assembler: SmallStrainPlasticityRKPMAssembler,
             reference_external_force: np.ndarray | None = None,
-            fixed_dofs: np.ndarray | None = None,
-            fixed_values: np.ndarray | None = None,
-            penalty_constraints: PenaltyConstraints | ULPenaltyConstraints | None = None,
+            *,
             constraints: NonlinearConstraintHandler | None = None,
             options: SmallStrainNewtonOptions | None = None,
             linear_solver: object | None = None,
@@ -213,33 +210,13 @@ class SmallStrainNewtonSolver:
             if self.reference_external_force.shape != (assembler.num_dofs,):
                 raise ValueError(
                     "reference_external_force must have one entry per DOF")
-        if constraints is not None:
-            if not isinstance(constraints, NonlinearConstraintHandler):
-                raise TypeError("constraints must be a NonlinearConstraintHandler")
-            if any(value is not None for value in (
-                    fixed_dofs, fixed_values, penalty_constraints)):
-                raise ValueError(
-                    "use constraints or legacy constraint arguments, not both")
-            if constraints.size != assembler.num_dofs:
-                raise ValueError("constraint handler has the wrong system size")
-            self.constraints = constraints
-        else:
-            if fixed_values is None:
-                prescribed_values = None
-            else:
-                values = np.asarray(fixed_values, dtype=float).reshape(-1)
-                if fixed_dofs is None:
-                    raise ValueError(
-                        "fixed_values requires the matching fixed_dofs")
-                if values.shape != np.asarray(fixed_dofs).reshape(-1).shape:
-                    raise ValueError("fixed_values must match fixed_dofs")
-                prescribed_values = values
-            self.constraints = NonlinearConstraintHandler(
-                assembler.num_dofs,
-                fixed_dofs=fixed_dofs,
-                prescribed_values=prescribed_values,
-                penalty_constraints=penalty_constraints,
-            )
+        if constraints is None:
+            constraints = NonlinearConstraintHandler(assembler.num_dofs)
+        if not isinstance(constraints, NonlinearConstraintHandler):
+            raise TypeError("constraints must be a NonlinearConstraintHandler")
+        if constraints.size != assembler.num_dofs:
+            raise ValueError("constraint handler has the wrong system size")
+        self.constraints = constraints
         if linear_solver is None:
             self.linear_solver = LinearSystemSolver(equilibrate=True)
         elif not callable(getattr(linear_solver, "solve", None)):
@@ -251,13 +228,6 @@ class SmallStrainNewtonSolver:
                 "SmallStrainNewtonSolver requires explicit "
                 "SmallStrainNewtonOptions from the application layer")
         self.options = options
-        self.prescribed_values = None
-        if self.constraints.prescribed.values is not None:
-            # ``PrescribedDofConstraints.values_at`` returns the raw values,
-            # not the load-scaled ones, so the solver keeps its own copy of
-            # the prescribed amplitude and applies ``lambda * value``.
-            self.prescribed_values = np.asarray(
-                self.constraints.prescribed.values, dtype=float).copy()
         for name, callback in (
                 ("iteration_callback", iteration_callback),
                 ("residual_callback", residual_callback)):
@@ -267,49 +237,10 @@ class SmallStrainNewtonSolver:
         self.residual_callback = residual_callback
 
     # ------------------------------------------------------------------
-    # Compatibility views
-    # ------------------------------------------------------------------
-    @property
-    def fixed_dofs(self) -> np.ndarray:
-        """Handler-owned fixed DOFs."""
-        return self.constraints.fixed_dofs
-
-    @property
-    def free_dofs(self) -> np.ndarray:
-        """Handler-owned free DOFs."""
-        return self.constraints.free_dofs
-
-    @property
-    def penalty_constraints(self):
-        """Handler-owned penalty object, if any."""
-        return self.constraints.penalty_constraints
-
-    # ------------------------------------------------------------------
     # Assembly helpers
     # ------------------------------------------------------------------
     def _reference_force(self, load_factor: float) -> np.ndarray:
         return float(load_factor)*self.reference_external_force
-
-    def _apply_constraints(
-            self, displacement: np.ndarray, load_factor: float) -> np.ndarray:
-        """Set the fixed DOFs to ``load_factor * prescribed amplitude``."""
-        vector = np.asarray(displacement, dtype=float).reshape(-1).copy()
-        if self.prescribed_values is not None:
-            vector[self.constraints.fixed_dofs] = (
-                float(load_factor)*self.prescribed_values)
-        return vector.reshape(np.shape(displacement))
-
-    def _update(
-            self, displacement: np.ndarray, increment: np.ndarray,
-            step_length: float, load_factor: float) -> np.ndarray:
-        """Newton update with load-scaled prescribed values."""
-        vector = np.asarray(displacement, dtype=float).reshape(-1).copy()
-        vector[self.constraints.free_dofs] += (
-            float(step_length)*np.asarray(increment, dtype=float).reshape(-1))
-        if self.prescribed_values is not None:
-            vector[self.constraints.fixed_dofs] = (
-                float(load_factor)*self.prescribed_values)
-        return vector.reshape(np.shape(displacement))
 
     def _evaluate(
             self,
@@ -396,7 +327,7 @@ class SmallStrainNewtonSolver:
         dof_f = self.constraints.free_dofs
         u_n = np.asarray(u, dtype=float).copy()
         # Prescribed values of this step are the starting iterate.
-        u_trial = self._apply_constraints(u_n, load_factor)
+        u_trial = self.constraints.apply_prescribed_values(u_n.copy(), load_factor)
         state_trial = state_n
         residual_norm = float("nan")
         relative_residual = float("nan")
@@ -446,19 +377,28 @@ class SmallStrainNewtonSolver:
             scale_u = max(
                 1.0, float(np.linalg.norm(u_trial.ravel()[dof_f])))
             relative_increment = increment_norm/scale_u
-            try:
-                α = self._line_search(
-                    u_trial, u_n, state_n, Δu, load_factor, residual_norm)
-            except RuntimeError as error:
-                raise SmallStrainNewtonConvergenceError(
-                    f"{error} at load step {load_step} "
-                    f"(factor={load_factor:g}), iteration {iteration}, "
-                    f"residual={residual_norm:.6e}, "
-                    f"relative residual={relative_residual:.6e}",
-                    tuple(history), u_trial, state_trial,
-                    (load_factor,), committed_states,
-                    committed_displacements) from error
-            u_trial = self._update(u_trial, Δu, α, load_factor)
+            if iteration == 0:
+                # The first correction is the load-step predictor.  At first
+                # yield, every nonzero trial can cross the elastic/plastic
+                # branch point and temporarily increase the residual, so an
+                # Armijo test has no admissible step even as alpha tends to
+                # zero.  Accept the predictor, then globalize the plastic
+                # corrector iterations below.
+                α = 1.0
+            else:
+                try:
+                    α = self._line_search(
+                        u_trial, u_n, state_n, Δu, load_factor, residual_norm)
+                except RuntimeError as error:
+                    raise SmallStrainNewtonConvergenceError(
+                        f"{error} at load step {load_step} "
+                        f"(factor={load_factor:g}), iteration {iteration}, "
+                        f"residual={residual_norm:.6e}, "
+                        f"relative residual={relative_residual:.6e}",
+                        tuple(history), u_trial, state_trial,
+                        (load_factor,), committed_states,
+                        committed_displacements) from error
+            u_trial = self.constraints.update(u_trial, Δu, α, load_factor)
             self._record_iteration(history, SmallStrainNewtonIteration(
                 load_step, load_factor, iteration, residual_norm,
                 relative_residual, increment_norm, relative_increment, α,
@@ -511,7 +451,7 @@ class SmallStrainNewtonSolver:
         dof_f = self.constraints.free_dofs
         α = 1.0
         while α >= self.options.minimum_step_length:
-            trial = self._update(u, Δu, α, load_factor)
+            trial = self.constraints.update(u, Δu, α, load_factor)
             _, residual = self._evaluate(trial, u_n, state_n, load_factor)
             norm_trial = float(np.linalg.norm(residual[dof_f]))
             if norm_trial <= (1.0-self.options.armijo_coefficient*α)*residual_norm:

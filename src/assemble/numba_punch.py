@@ -351,25 +351,28 @@ if AVAILABLE:
 
     @njit(cache=True, parallel=True)
     def assemble_residual_chunk(
-            u, supports, support_sizes, grad_φ_I, hess_φ_I,
+            u, support_offsets, flat_supports, flat_gradients, flat_hessians,
+            max_support,
             V, M, μ, λ,
             stabilization_scale, stabilization_channel, start, stop):
         count = stop-start
-        max_dofs = 3*supports.shape[1]
+        max_dofs = 3*max_support
         f_pts = np.zeros((count, max_dofs))
         J_pts = np.empty(count)
         W_pts = np.empty(count)
         valid = np.ones(count, dtype=np.bool_)
         for ip_local in prange(count):
             ip = start+ip_local
-            size = support_sizes[ip]
+            support_start = support_offsets[ip]
+            support_stop = support_offsets[ip+1]
+            size = support_stop-support_start
             u_I = np.empty((size, 3))
             for particle in range(size):
                 u_I[particle] = u[
-                    supports[ip, particle]]
+                    flat_supports[support_start+particle]]
             f_I, _, J, W_I, ok = _point_response(
-                u_I, grad_φ_I[ip, :size],
-                hess_φ_I[ip, :size], V[ip], M[ip],
+                u_I, flat_gradients[support_start:support_stop],
+                flat_hessians[support_start:support_stop], V[ip], M[ip],
                 μ, λ, stabilization_scale,
                 stabilization_channel, False)
             f_pts[ip_local, :3*size] = f_I
@@ -381,11 +384,12 @@ if AVAILABLE:
 
     @njit(cache=True, parallel=True)
     def assemble_tangent_chunk(
-            u, supports, support_sizes, grad_φ_I, hess_φ_I,
+            u, support_offsets, flat_supports, flat_gradients, flat_hessians,
+            max_support,
             V, M, μ, λ,
             stabilization_scale, stabilization_channel, start, stop):
         count = stop-start
-        max_dofs = 3*supports.shape[1]
+        max_dofs = 3*max_support
         f_pts = np.zeros((count, max_dofs))
         K_pts = np.zeros((count, max_dofs, max_dofs))
         J_pts = np.empty(count)
@@ -393,14 +397,16 @@ if AVAILABLE:
         valid = np.ones(count, dtype=np.bool_)
         for ip_local in prange(count):
             ip = start+ip_local
-            size = support_sizes[ip]
+            support_start = support_offsets[ip]
+            support_stop = support_offsets[ip+1]
+            size = support_stop-support_start
             u_I = np.empty((size, 3))
             for particle in range(size):
                 u_I[particle] = u[
-                    supports[ip, particle]]
+                    flat_supports[support_start+particle]]
             f_I, K_I, J, W_I, ok = _point_response(
-                u_I, grad_φ_I[ip, :size],
-                hess_φ_I[ip, :size], V[ip], M[ip],
+                u_I, flat_gradients[support_start:support_stop],
+                flat_hessians[support_start:support_stop], V[ip], M[ip],
                 μ, λ, stabilization_scale,
                 stabilization_channel, True)
             f_pts[ip_local, :3*size] = f_I
@@ -413,14 +419,15 @@ if AVAILABLE:
 
     @njit(cache=True)
     def reduce_chunk(
-            start, stop, supports, support_sizes, local_block_offsets,
+            start, stop, support_offsets, flat_supports, local_block_offsets,
             local_block_positions, f_pts, K_pts, need_tangent,
             f_int, K_data):
         for ip_local in range(stop-start):
             ip = start+ip_local
-            size = support_sizes[ip]
+            support_start = support_offsets[ip]
+            size = support_offsets[ip+1]-support_start
             for particle in range(size):
-                node = supports[ip, particle]
+                node = flat_supports[support_start+particle]
                 for component in range(3):
                     f_int[3*node+component] += (
                         f_pts[ip_local, 3*particle+component])

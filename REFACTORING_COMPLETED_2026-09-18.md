@@ -35,7 +35,6 @@ python3 test_refactoring.py
 - ✅ `REFACTORING_SUMMARY.md` - 详细技术分析
 - ✅ `REFACTORING_COMPLETE.md` - 使用指南
 - ✅ `test_refactoring.py` - 自动化验证
-- ✅ `docs/DEVELOPMENT_PROGRESS.md` - 开发进度更新
 - ✅ `GIT_COMMIT_INSTRUCTIONS.md` - Git提交指南
 
 ### 4. 备份文件
@@ -107,9 +106,6 @@ cd /home/enine/Documents/Python/NSNI-RKPM-DEV
 
 # 添加重构后的代码
 git add benchmark/thick_cylinder_linear_hardening/
-
-# 添加更新的文档
-git add docs/DEVELOPMENT_PROGRESS.md
 
 # 添加提交指南
 git add GIT_COMMIT_INSTRUCTIONS.md
@@ -231,11 +227,7 @@ for method in methods:
    - 自动化验证脚本
    - 可重复运行
 
-4. **开发进度**: `docs/DEVELOPMENT_PROGRESS.md`
-   - 项目整体进度
-   - 历史变更记录
-
-5. **提交指南**: `GIT_COMMIT_INSTRUCTIONS.md`
+4. **提交指南**: `GIT_COMMIT_INSTRUCTIONS.md`
    - 详细的Git命令
    - 备份文件处理建议
 

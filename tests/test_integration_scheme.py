@@ -1,6 +1,7 @@
 """Checks for the integration-scheme abstraction and background-cell data."""
 
 import unittest
+from dataclasses import replace
 
 import numpy as np
 
@@ -123,6 +124,22 @@ class TestGaussIntegrationData(unittest.TestCase):
         self.assertEqual(data.number_of_nodes, 7)
         self.assertEqual(data.background_node_count, 4)
 
+    def test_cell_offsets_preserve_flat_point_membership(self):
+        first = _unit_square_cell(order=1)
+        second = _unit_square_cell(order=2)
+        data = GaussIntegrationData(
+            number_of_nodes=4, cells=(first, second))
+
+        np.testing.assert_array_equal(data.cell_point_offsets, [0, 1, 5])
+        self.assertFalse(data.cell_point_offsets.flags.writeable)
+        points, weights = data.flatten()
+        np.testing.assert_allclose(
+            points[data.cell_point_slice(0)], first.points)
+        np.testing.assert_allclose(
+            points[data.cell_point_slice(1)], second.points)
+        np.testing.assert_allclose(
+            weights[data.cell_point_slice(-1)], second.weights)
+
 
 class TestModelIntegrationScheme(unittest.TestCase):
     def setUp(self):
@@ -183,6 +200,9 @@ class TestQuadratureView(unittest.TestCase):
         np.testing.assert_array_equal(quad.active, np.arange(4))
         np.testing.assert_allclose(quad.weights, data.volumes)
         np.testing.assert_allclose(quad.first_moments, data.first_moments)
+        self.assertIsNone(quad.cell_point_offsets)
+        with self.assertRaisesRegex(ValueError, "no background-cell index"):
+            quad.cell_point_slice(0)
 
     def test_gauss_view_flattens_cells_to_points(self):
         square = _unit_square_cell()
@@ -191,6 +211,8 @@ class TestQuadratureView(unittest.TestCase):
         self.assertFalse(quad.is_nodal)
         self.assertFalse(quad.supports_taylor_stabilization)
         self.assertEqual(quad.point_count, 8)
+        np.testing.assert_array_equal(quad.cell_point_offsets, [0, 4, 8])
+        self.assertEqual(quad.cell_point_slice(-1), slice(4, 8))
         np.testing.assert_array_equal(quad.active, np.arange(8))
         np.testing.assert_allclose(quad.weights.sum(), 2.0)
         np.testing.assert_allclose(quad.first_moments, 0.0)
@@ -200,6 +222,19 @@ class TestQuadratureView(unittest.TestCase):
     def test_resolve_passes_through_existing_view(self):
         quad = resolve_quadrature(self.nodes, _nodal_data(4))
         self.assertIs(resolve_quadrature(self.nodes, quad), quad)
+
+    def test_cell_offsets_reject_noninteger_and_invalid_partitions(self):
+        quad = resolve_quadrature(self.nodes, GaussIntegrationData(
+            number_of_nodes=4, cells=(_unit_square_cell(),)))
+        for offsets in ([0, 1.9, 4], [0, np.nan, 4], [0, np.inf, 4],
+                        [False, True], ["0", "4"], [0, 2**64],
+                        [0, -1, 4], [0, 2, 2, 4], [1, 4], [0, 3],
+                        [[0, 4]], []):
+            with self.subTest(offsets=offsets), self.assertRaises(ValueError):
+                replace(quad, cell_point_offsets=offsets)
+        result = replace(quad, cell_point_offsets=[0.0, 2.0, 4.0])
+        np.testing.assert_array_equal(result.cell_point_offsets, [0, 2, 4])
+        self.assertFalse(result.cell_point_offsets.flags.writeable)
 
     def test_nodal_rule_can_supply_centered_control_volume_points(self):
         points = self.nodes + np.array([0.125, -0.25])

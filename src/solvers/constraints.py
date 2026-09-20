@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -10,6 +10,7 @@ from scipy.sparse import bmat, coo_matrix, csr_matrix
 
 from approximation.meshfree.geometry import RkpmApproximationData
 from assemble.result import LinearSystem
+from core.conditions import DirichletCondition
 from core.model import ComputationalModel
 from .linear import AlgebraicSolveResult, AlgebraicSystem
 
@@ -138,6 +139,19 @@ def prepare_fixed_dofs(
         raise ValueError("fixed_dofs must be unique")
     free = np.setdiff1d(np.arange(size), fixed, assume_unique=True)
     return fixed, free
+
+
+def load_scaled_displacement(amplitude: np.ndarray) -> Callable[[float], np.ndarray]:
+    """Convert a final displacement amplitude to an explicit linear load path.
+
+    Constraint arrays are actual, load-independent values. Use this callback
+    when a displacement should instead ramp from zero with the load factor.
+    A private copy prevents later changes to input arrays changing the path.
+    """
+    values = np.array(amplitude, dtype=float, copy=True)
+    if values.ndim != 1 or not np.all(np.isfinite(values)):
+        raise ValueError("displacement amplitude must be a finite vector")
+    return lambda load_factor: float(load_factor)*values
 
 
 def evaluate_prescribed_values(
@@ -333,7 +347,11 @@ class FixedDofConstraints:
 
 @dataclass(frozen=True)
 class PrescribedDofConstraints:
-    """Direct coefficient constraints with optional load-dependent values."""
+    """Direct coefficient constraints expressed as actual displacement values.
+
+    Arrays are constant at every load factor. Callbacks return actual values
+    at the requested factor; use load_scaled_displacement for a linear ramp.
+    """
 
     dofs: np.ndarray
     values: np.ndarray | Callable[[float], np.ndarray] | None = None
@@ -496,6 +514,53 @@ def build_direct_dof_constraints(
     dofs = np.asarray(sorted(prescribed), dtype=int)
     values = np.asarray([prescribed[dof] for dof in dofs], dtype=float)
     return FixedDofConstraints(dofs, values)
+
+
+def build_prescribed_displacement(
+        model: ComputationalModel,
+        physical_group: str,
+        components: Sequence[int],
+        displacement: object = 0.0,
+        ) -> FixedDofConstraints:
+    """Build direct displacement constraints on a named physical group.
+
+    ``components`` selects displacement directions using zero-based component
+    indices. ``displacement`` may be any static value accepted by
+    :class:`DirichletCondition`, or a coordinate function ``f(x)`` returning
+    one scalar or one value per selected component. Values are reference
+    amplitudes; nonlinear load-stepping solvers apply their load factor.
+    """
+    if not isinstance(model, ComputationalModel):
+        raise TypeError("model must be a ComputationalModel")
+    group = str(physical_group)
+    if group not in model.node_sets:
+        raise ValueError(f"unknown physical group {group!r}")
+    nodes = model.node_sets[group]
+    component_specification = DirichletCondition(group, components, 0.0)
+    components = component_specification.components
+    if max(components) >= model.dimension:
+        raise ValueError("boundary component is outside the model dimension")
+    if callable(displacement):
+        component_count = len(components)
+        rows = []
+        for node in nodes:
+            value = np.asarray(displacement(model.nodes[node]), dtype=float)
+            if value.ndim == 0:
+                value = np.full(component_count, float(value))
+            if value.shape != (component_count,) or not np.all(np.isfinite(value)):
+                raise ValueError(
+                    "displacement function must return a finite scalar or "
+                    "one value per constrained component")
+            rows.append(value)
+        values = np.asarray(rows, dtype=float).reshape(nodes.size, component_count)
+    else:
+        condition = DirichletCondition(group, components, displacement)
+        values = condition.values_for(nodes.size)
+
+    dofs = (
+        model.dimension*nodes[:, None] + np.asarray(components)[None, :]
+    ).reshape(-1)
+    return FixedDofConstraints(dofs, values.reshape(-1))
 
 
 def merge_fixed_dof_constraints(

@@ -58,6 +58,7 @@ class QuadratureData:
     active: np.ndarray
     first_moments: np.ndarray
     second_moments: np.ndarray
+    cell_point_offsets: np.ndarray | None = None
 
     def __post_init__(self) -> None:
         dimension = int(self.dimension)
@@ -67,6 +68,7 @@ class QuadratureData:
         active = np.asarray(self.active, dtype=int).reshape(-1)
         first = np.asarray(self.first_moments, dtype=float)
         second = np.asarray(self.second_moments, dtype=float)
+        cell_offsets = self.cell_point_offsets
         if dimension not in (1, 2, 3):
             raise ValueError("quadrature dimension must be 1, 2, or 3")
         if point_count < 1:
@@ -87,15 +89,48 @@ class QuadratureData:
             raise ValueError("quadrature second moments have an invalid shape")
         if np.any(weights[active] <= 0.0):
             raise ValueError("active quadrature weights must be positive")
+        if cell_offsets is not None:
+            cell_offsets = np.asarray(cell_offsets)
+            if (cell_offsets.dtype.kind not in "iuf"
+                    or not np.all(np.isfinite(cell_offsets))
+                    or np.any(cell_offsets < 0)
+                    or np.any(cell_offsets > point_count)
+                    or np.any(cell_offsets != np.floor(cell_offsets))):
+                raise ValueError(
+                    "cell_point_offsets must contain finite integer indices "
+                    "between zero and point_count")
+            cell_offsets = cell_offsets.astype(np.int64)
+            if (cell_offsets.ndim != 1 or cell_offsets.size < 2
+                    or cell_offsets[0] != 0
+                    or cell_offsets[-1] != point_count
+                    or np.any(np.diff(cell_offsets) <= 0)):
+                raise ValueError(
+                    "cell_point_offsets must partition all quadrature points")
+            cell_offsets = cell_offsets.copy()
+            cell_offsets.setflags(write=False)
         object.__setattr__(self, "points", points.copy())
         object.__setattr__(self, "weights", weights.copy())
         object.__setattr__(self, "active", active.copy())
         object.__setattr__(self, "first_moments", first.copy())
         object.__setattr__(self, "second_moments", second.copy())
+        object.__setattr__(self, "cell_point_offsets", cell_offsets)
 
     @property
     def active_count(self) -> int:
         return int(self.active.size)
+
+    def cell_point_slice(self, cell: int) -> slice:
+        """Return one background cell's point slice in the flat arrays."""
+        if self.cell_point_offsets is None:
+            raise ValueError("nodal quadrature has no background-cell index")
+        cell_count = self.cell_point_offsets.size-1
+        if cell < 0:
+            cell += cell_count
+        if cell < 0 or cell >= cell_count:
+            raise IndexError("background cell is out of range")
+        return slice(
+            int(self.cell_point_offsets[cell]),
+            int(self.cell_point_offsets[cell+1]))
 
     @property
     def supports_taylor_stabilization(self) -> bool:
@@ -148,6 +183,7 @@ def resolve_quadrature(
             active=np.arange(point_count, dtype=int),
             first_moments=np.zeros((point_count, dimension)),
             second_moments=np.zeros((point_count, dimension, dimension)),
+            cell_point_offsets=scheme.cell_point_offsets,
         )
     raise TypeError(
         "integration data must be NodalIntegrationData, GaussIntegrationData, "

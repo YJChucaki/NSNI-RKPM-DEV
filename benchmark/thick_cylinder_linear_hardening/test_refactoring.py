@@ -105,7 +105,9 @@ except Exception as e:
 # Test 4: Physics functions
 print("\n[4/5] Testing physics functions...")
 try:
-    from main.run_cylinder import _compute_pressure_force, _extract_radial_displacement
+    from main.run_cylinder import _extract_radial_displacement
+    from assemble import assemble_boundary_load
+    from preprocessing import MeshData, CellBlock
     import numpy as np
     
     # Create simple test geometry
@@ -117,13 +119,19 @@ try:
     inner_nodes = np.array([0, 1, 2])
     pressure = 100.0
     
-    force = _compute_pressure_force(nodes, inner_nodes, pressure)
-    print(f"  ✓ Pressure force computed")
+    boundary_mesh = MeshData(
+        points=nodes,
+        cells=(CellBlock("line", np.array([[0, 1], [1, 2]])),),
+        cell_sets={"loaded_edge": np.array([0, 1])},
+    )
+    force = assemble_boundary_load(
+        boundary_mesh, "loaded_edge", traction=(pressure, 0.0))
+    print(f"  ✓ Boundary force computed")
     print(f"    - Force vector shape: {force.shape}")
     print(f"    - Max force: {np.max(np.abs(force)):.2e} N")
     
     # Test displacement extraction
-    displacement = np.random.rand(6) * 0.01
+    displacement = np.random.rand(3, 2) * 0.01
     u_r = _extract_radial_displacement(displacement, inner_nodes, nodes)
     print(f"  ✓ Radial displacement extracted")
     print(f"    - u_r = {u_r:.6f} mm")

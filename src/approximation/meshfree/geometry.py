@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
 from approximation.result import ShapeFunctionData
+
+
+def _restore_rkpm_data(cls, points, shape_data, flat_implicit, conditions,
+                       exponents, diagnostics):
+    implicit = (None if flat_implicit is None else
+                shape_data._views(flat_implicit, shape_data.offsets))
+    return cls(points, shape_data, implicit, conditions, exponents, diagnostics)
 
 
 @dataclass(frozen=True)
@@ -33,6 +40,14 @@ class RkpmApproximationData:
     moment_condition: np.ndarray
     exponents: tuple[tuple[int, ...], ...]
     diagnostics: RkpmReproductionDiagnostics
+    flat_implicit_gradients: np.ndarray | None = field(
+        init=False, repr=False)
+
+    def __reduce__(self):
+        return (_restore_rkpm_data, (
+            type(self), self.evaluation_points, self.shape_data,
+            self.flat_implicit_gradients, self.moment_condition,
+            self.exponents, self.diagnostics))
 
     def __post_init__(self) -> None:
         points = np.asarray(self.evaluation_points, dtype=float)
@@ -42,14 +57,33 @@ class RkpmApproximationData:
         count = points.shape[0]
         if len(self.shape_data.supports) != count:
             raise ValueError("shape data must have one entry per evaluation point")
-        if (self.implicit_gradients is not None
-                and len(self.implicit_gradients) != count):
-            raise ValueError("implicit gradients must match evaluation points")
+        implicit_views = None
+        flat_implicit = None
+        if self.implicit_gradients is not None:
+            if len(self.implicit_gradients) != count:
+                raise ValueError(
+                    "implicit gradients must match evaluation points")
+            items = tuple(
+                np.asarray(item, dtype=float)
+                for item in self.implicit_gradients)
+            for point, (item, support) in enumerate(zip(
+                    items, self.shape_data.supports)):
+                if item.ndim < 1 or item.shape[0] != support.size:
+                    raise ValueError(
+                        "implicit gradients must use the shape-data support "
+                        f"index at point {point}")
+            flat_implicit = np.ascontiguousarray(
+                np.concatenate(items, axis=0) if items else np.empty(0))
+            flat_implicit.setflags(write=False)
+            implicit_views = self.shape_data._views(
+                flat_implicit, self.shape_data.offsets)
         conditions = np.asarray(self.moment_condition, dtype=float)
         if conditions.shape != (count,) or not np.all(np.isfinite(conditions)):
             raise ValueError("moment_condition must contain one finite value per point")
         object.__setattr__(self, "evaluation_points", points.copy())
         object.__setattr__(self, "moment_condition", conditions.copy())
+        object.__setattr__(self, "implicit_gradients", implicit_views)
+        object.__setattr__(self, "flat_implicit_gradients", flat_implicit)
 
     @classmethod
     def from_arrays(

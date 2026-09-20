@@ -1,6 +1,6 @@
 # NSNI-RKPM-DEV 程序功能与运行维护指南
 
-> 更新日期：2026-09-11。本文面向程序使用者和后续维护者，列出当前可用功能、推荐命令、结果字段、ParaView 操作、测试方法和常见故障处理。
+> 更新日期：2026-09-20。本文面向程序使用者和后续维护者，列出当前可用功能、推荐命令、结果字段、ParaView 操作、测试方法和常见故障处理。
 
 ## 1. 项目功能概览
 
@@ -28,6 +28,8 @@ LinearAnalysis` 的 typed 流程；边界条件使用直接节点系数约束。
 
 - 二维、三维小变形线弹性；
 - 二维和三维有限变形超弹性；
+- 三维和二维平面应变有限应变 Hencky J2 弹塑性；
+- 有限应变弹塑性的背景 Gauss 积分与直接节点积分 NIRKPM；
 - Total Lagrangian 与 Updated Lagrangian 两套独立公式；
 - UL Cook membrane 的重叠域 F-bar 体积投影；
 - 普通与近不可压缩材料；
@@ -36,6 +38,11 @@ LinearAnalysis` 的 typed 流程；边界条件使用直接节点系数约束。
 - TXT、NPZ、CSV、JSON、Markdown、PNG、PDF 和 VTK/VTU 输出；
 - 三维 tet/hex 网格节点控制体及带真实 connectivity 的 VTU 输出；
 - 三维 UL 局部装配的 Numba/Taichi CPU/CUDA 后端选择。
+
+有限应变弹塑性当前只在 Python/NumPy 后端提供。`NIRKPM` 使用节点控制体体积和
+节点处 RKPM 梯度，不加入 Taylor 稳定项；`NSRKPM`、`NSRKPMDEV` 已提供实验性的
+有限应变塑性 Taylor 稳定化装配，但尚未完成正式 V3b-NS 验收。塑性 F-bar 和编译后端尚未接入该本构。可运行入口和续算说明见
+`benchmark/finite_strain_plasticity/README.md`。
 
 ## 2. 运行环境
 
@@ -176,8 +183,9 @@ venv/bin/python benchmark/punch_updated_lagrangian_full/main/run_punch.py
 
 三维 punch 组装器在初始化时预建局部自由度映射和 3×3 BSR 稀疏矩阵拓扑；后续 Newton 迭代只更新连续 BSR 数值块。对 Punch Neo-Hookean，解析 `dD/dE` 已替换稳定化切线中的差分三阶导数，外部调用接口仍保留 `tangent_derivative(F, channel, relative_step)`。
 
-Numba 后端将支持域、梯度、Hessian 打包为连续数组，并行计算积分点响应和局部
-切线；Taichi 后端在统一的 `taichi_updated_lagrangian.py` 中执行标准项和解析
+近似层以 CSR 式 `offsets + flat_*` 连续数组统一保存支持域、梯度和 Hessian；
+Numba 直接消费该数据池，并行计算积分点响应和局部切线。Taichi 后端只做一次
+设备上传，并在统一的 `taichi_updated_lagrangian.py` 中执行标准项和解析
 Taylor 切线。顶部 `ASSEMBLY_BACKEND`、`ASSEMBLY_THREADS` 与
 `ASSEMBLY_CHUNK_SIZE` 控制后端。`benchmark_backends.py` 可在 `msh33` 上比较
 三种方法的单次装配和直接求解时间。
@@ -447,7 +455,7 @@ VTK 默认显示参考网格。添加 `Warp By Vector` 并选择 `displacement`�
 
 ## 13. 文档维护约定
 
-- 开发完成情况和测试数字更新到 `DEVELOPMENT_PROGRESS.md`；
+- 功能完成情况和经过实际执行的测试结果更新到本文件；
 - 模块依赖、公式边界和数据流更新到 `PROGRAM_ARCHITECTURE.md`；
 - 用户命令、参数、结果字段和故障处理更新到本文件；
 - 算例特有的数值结果保留在各结果目录报告中，不在三份顶层文档复制完整表格；

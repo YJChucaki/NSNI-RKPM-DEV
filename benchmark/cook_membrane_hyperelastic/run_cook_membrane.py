@@ -32,6 +32,7 @@ from assemble import TotalLagrangianRKPMAssembler  # noqa: E402
 from core import ComputationalModel  # noqa: E402
 from integration import NodalIntegrationData  # noqa: E402
 from materials import ElguedjNeoHookean  # noqa: E402
+from solvers.constraints import NonlinearConstraintHandler
 from solvers import (  # noqa: E402
     LoadSteppedNewtonSolver,
     NewtonOptions,
@@ -305,13 +306,17 @@ def solve_with_adaptive_load_steps(
         local_solver = LoadSteppedNewtonSolver(
             assembler,
             reference_external_force=target*external_force,
-            fixed_dofs=fixed_dofs,
-            penalty_constraints=penalty_constraints,
+            constraints=NonlinearConstraintHandler(
+                assembler.num_dofs,
+                fixed_dofs=fixed_dofs,
+                penalty_constraints=penalty_constraints,
+            ),
             options=NewtonOptions(
                 load_steps=1,
                 maximum_iterations=arguments.max_iterations,
                 residual_tolerance=arguments.residual_tolerance,
-                increment_tolerance=arguments.increment_tolerance))
+                increment_tolerance=arguments.increment_tolerance),
+        )
         try:
             result = local_solver.solve(initial_coefficients=initial)
         except RuntimeError:

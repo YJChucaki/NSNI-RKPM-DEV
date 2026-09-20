@@ -61,6 +61,7 @@ from materials import J2SaturationPlasticity, J2State  # noqa: E402
 from postprocessing import von_mises_from_voigt  # noqa: E402
 from preprocessing import build_model, create_structured_box  # noqa: E402
 from scipy.sparse.linalg import spsolve  # noqa: E402
+from solvers.constraints import NonlinearConstraintHandler, load_scaled_displacement
 from solvers import (  # noqa: E402
     SmallStrainNewtonConvergenceError,
     SmallStrainNewtonOptions,
@@ -235,8 +236,11 @@ class UniaxialBlock:
         return SmallStrainNewtonSolver(
             assembler=self.assembler,
             reference_external_force=self.reference_external_force,
-            fixed_dofs=self.fixed_dofs(),
-            fixed_values=self.fixed_values(),
+            constraints=NonlinearConstraintHandler(
+                self.assembler.num_dofs,
+                fixed_dofs=self.fixed_dofs(),
+                prescribed_values=load_scaled_displacement(self.fixed_values()),
+            ),
             options=SmallStrainNewtonOptions(**settings),
         )
 
@@ -632,8 +636,11 @@ class TestNewtonConvergence(unittest.TestCase):
         solver = SmallStrainNewtonSolver(
             assembler=self.block.assembler,
             reference_external_force=self.block.reference_external_force,
-            fixed_dofs=self.block.fixed_dofs(),
-            fixed_values=self.block.fixed_values(),
+            constraints=NonlinearConstraintHandler(
+                self.block.assembler.num_dofs,
+                fixed_dofs=self.block.fixed_dofs(),
+                prescribed_values=load_scaled_displacement(self.block.fixed_values()),
+            ),
             options=SmallStrainNewtonOptions(load_steps=5),
             residual_callback=records.append,
         )
@@ -648,8 +655,11 @@ class TestNewtonConvergence(unittest.TestCase):
         solver = SmallStrainNewtonSolver(
             assembler=self.block.assembler,
             reference_external_force=self.block.reference_external_force,
-            fixed_dofs=self.block.fixed_dofs(),
-            fixed_values=self.block.fixed_values(),
+            constraints=NonlinearConstraintHandler(
+                self.block.assembler.num_dofs,
+                fixed_dofs=self.block.fixed_dofs(),
+                prescribed_values=load_scaled_displacement(self.block.fixed_values()),
+            ),
             options=SmallStrainNewtonOptions(load_steps=3),
             iteration_callback=items.append,
         )
@@ -866,8 +876,12 @@ class TestCommittedStateIntegrity(unittest.TestCase):
             SmallStrainNewtonSolver(
                 assembler=block.assembler,
                 reference_external_force=block.reference_external_force,
-                fixed_dofs=block.fixed_dofs(),
-                fixed_values=block.fixed_values())
+                constraints=NonlinearConstraintHandler(
+                    block.assembler.num_dofs,
+                    fixed_dofs=block.fixed_dofs(),
+                    prescribed_values=load_scaled_displacement(block.fixed_values()),
+                ),
+            )
 
     def test_solver_rejects_a_mismatched_initial_state(self):
         block = UniaxialBlock()
@@ -912,8 +926,11 @@ class TestExternalLoadAndPenaltyPaths(unittest.TestCase):
         solver = SmallStrainNewtonSolver(
             assembler=self.block.assembler,
             reference_external_force=self.reference_force,
-            fixed_dofs=self.fixed,
-            fixed_values=np.zeros(self.fixed.size),
+            constraints=NonlinearConstraintHandler(
+                self.block.assembler.num_dofs,
+                fixed_dofs=self.fixed,
+                prescribed_values=load_scaled_displacement(np.zeros(self.fixed.size)),
+            ),
             options=SmallStrainNewtonOptions(
                 load_steps=4, residual_tolerance=1.0e-9),
         )
@@ -941,7 +958,10 @@ class TestExternalLoadAndPenaltyPaths(unittest.TestCase):
         solver = SmallStrainNewtonSolver(
             assembler=self.block.assembler,
             reference_external_force=self.reference_force,
-            penalty_constraints=penalty,
+            constraints=NonlinearConstraintHandler(
+                self.block.assembler.num_dofs,
+                penalty_constraints=penalty,
+            ),
             options=SmallStrainNewtonOptions(
                 load_steps=3, residual_tolerance=1.0e-8),
         )
@@ -967,8 +987,11 @@ class TestExternalLoadAndPenaltyPaths(unittest.TestCase):
         solver = SmallStrainNewtonSolver(
             assembler=block.assembler,
             reference_external_force=reference,
-            fixed_dofs=fixed,
-            fixed_values=np.zeros(fixed.size),
+            constraints=NonlinearConstraintHandler(
+                block.assembler.num_dofs,
+                fixed_dofs=fixed,
+                prescribed_values=load_scaled_displacement(np.zeros(fixed.size)),
+            ),
             options=SmallStrainNewtonOptions(
                 load_steps=4, residual_tolerance=1.0e-9),
         )

@@ -5,6 +5,11 @@ from __future__ import annotations
 import numpy as np
 from scipy.spatial import ConvexHull, Voronoi
 
+from core.polygon import (
+    polygon_moments as _common_polygon_moments,
+    signed_polygon_area,
+)
+
 
 def clip_polygon_to_box(
         polygon: np.ndarray, xmin: float, xmax: float, ymin: float, ymax: float) -> np.ndarray:
@@ -48,26 +53,10 @@ def polygon_moments(
     """Return area and normalized first/second moments about ``center``."""
     if polygon.shape[0] < 3:
         return 0.0, np.zeros(2), np.zeros((2, 2))
-    x, y = polygon[:, 0], polygon[:, 1]
-    xn, yn = np.roll(x, -1), np.roll(y, -1)
-    cross = x*yn-xn*y
-    area = 0.5*np.sum(cross)
+    area = signed_polygon_area(polygon)
     if abs(area) < 1.0e-20:
         return 0.0, np.zeros(2), np.zeros((2, 2))
-    if area < 0.0:
-        cross, area = -cross, -area
-    mean_x = np.sum((x+xn)*cross)/(6.0*area)
-    mean_y = np.sum((y+yn)*cross)/(6.0*area)
-    mean_xx = np.sum((x*x+x*xn+xn*xn)*cross)/(12.0*area)
-    mean_yy = np.sum((y*y+y*yn+yn*yn)*cross)/(12.0*area)
-    mean_xy = np.sum((2*x*y+x*yn+xn*y+2*xn*yn)*cross)/(24.0*area)
-    first = np.array([mean_x-center[0], mean_y-center[1]])
-    second = np.empty((2, 2))
-    second[0, 0] = mean_xx-2.0*center[0]*mean_x+center[0]**2
-    second[1, 1] = mean_yy-2.0*center[1]*mean_y+center[1]**2
-    second[0, 1] = mean_xy-center[0]*mean_y-center[1]*mean_x+center[0]*center[1]
-    second[1, 0] = second[0, 1]
-    return area, first, second
+    return _common_polygon_moments(polygon, center, signed_area=area)
 
 
 def clipped_voronoi_cells(

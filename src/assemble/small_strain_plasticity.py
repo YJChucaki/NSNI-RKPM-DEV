@@ -46,10 +46,12 @@ from integration.quadrature import (
     validate_quadrature_evaluation,
 )
 from materials.j2_saturation import J2SaturationPlasticity, J2State
+from core.tensor import stress_from_voigt, stress_to_voigt
 
 from .elasticity import (
     _vector_dofs,
     assemble_model_body_force,
+    assemble_rkpm_elasticity,
     strain_displacement_matrices,
 )
 
@@ -91,6 +93,7 @@ class SmallStrainAssemblyResult:
     residual: np.ndarray
     plastic_point_count: int
     maximum_local_iterations: int
+    point_tangents: np.ndarray | None = None
 
     @property
     def num_dofs(self) -> int:
@@ -190,6 +193,7 @@ def assemble_small_strain_plasticity(
         residual=f_int-f_ext,
         plastic_point_count=int(np.count_nonzero(is_plastic)),
         maximum_local_iterations=int(np.max(local_iterations, initial=0)),
+        point_tangents=tangent,
     )
 
 
@@ -204,7 +208,9 @@ class SmallStrainPlasticityRKPMAssembler:
             self,
             model: ComputationalModel,
             approximation: RkpmApproximationData,
-            material: J2SaturationPlasticity):
+            material: J2SaturationPlasticity,
+            stabilization_mode: str = "none",
+            stabilization_scale: float = 0.0):
         if not isinstance(model, ComputationalModel):
             raise TypeError("model must be a ComputationalModel")
         if not isinstance(approximation, RkpmApproximationData):
@@ -216,12 +222,23 @@ class SmallStrainPlasticityRKPMAssembler:
         if model.dimension not in _ACTIVE_VOIGT_ROWS:
             raise ValueError(
                 "small-strain J2 assembly supports two and three dimensions")
+        if stabilization_mode not in ("none", "full", "isochoric"):
+            raise ValueError(
+                "stabilization_mode must be none, full, or isochoric")
+        if not np.isfinite(stabilization_scale) or stabilization_scale < 0.0:
+            raise ValueError("stabilization_scale must be non-negative")
         quadrature = resolve_quadrature(model.nodes, model.integration_data)
         validate_quadrature_evaluation(approximation, quadrature)
+        if (stabilization_mode != "none" and stabilization_scale > 0.0
+                and not quadrature.supports_taylor_stabilization):
+            raise ValueError("Taylor stabilization requires nodal integration")
         self.model = model
         self.approximation = approximation
         self.material = material
         self.quadrature = quadrature
+        self.stabilization_mode = stabilization_mode
+        self.stabilization_scale = float(stabilization_scale)
+        self.stabilization_matrix = self._build_stabilization_matrix()
 
     @property
     def num_nodes(self) -> int:
@@ -261,7 +278,7 @@ class SmallStrainPlasticityRKPMAssembler:
             f_ext = self.external_force()
         else:
             f_ext = external_force
-        return assemble_small_strain_plasticity(
+        result = assemble_small_strain_plasticity(
             num_nodes=self.num_nodes,
             dimension=self.dimension,
             quadrature=self.quadrature,
@@ -273,6 +290,52 @@ class SmallStrainPlasticityRKPMAssembler:
             material=self.material,
             external_force=f_ext,
         )
+        if self.stabilization_mode == "none" or self.stabilization_scale == 0.0:
+            return result
+        increment = np.asarray(displacement_increment, dtype=float).reshape(-1)
+        f_stab = self.stabilization_matrix @ increment
+        internal_force = result.internal_force + f_stab
+        tangent = (result.tangent + self.stabilization_matrix).tocsr()
+        return SmallStrainAssemblyResult(
+            internal_force=internal_force,
+            tangent=tangent,
+            state_trial=result.state_trial,
+            external_force=result.external_force,
+            residual=internal_force-result.external_force,
+            plastic_point_count=result.plastic_point_count,
+            maximum_local_iterations=result.maximum_local_iterations,
+            point_tangents=result.point_tangents,
+        )
+
+    def _build_stabilization_matrix(self):
+        """Build the energy-consistent Taylor stiffness for the selected mode."""
+        if self.stabilization_mode == "none" or self.stabilization_scale == 0.0:
+            return csr_matrix((self.num_dofs, self.num_dofs))
+        active = _ACTIVE_VOIGT_ROWS[self.dimension]
+        elastic = self.material.elastic_matrix
+        channel = elastic[np.ix_(active, active)]
+        if self.stabilization_mode == "isochoric":
+            channel = np.zeros_like(channel)
+            for column, strain_index in enumerate(active):
+                delta = stress_from_voigt(elastic[:, strain_index])
+                delta -= np.trace(delta)/3.0*np.eye(3)
+                channel[:, column] = stress_to_voigt(delta)[list(active)]
+        stiffness = assemble_rkpm_elasticity(
+            num_nodes=self.num_nodes,
+            dimension=self.dimension,
+            supports=self.approximation.supports,
+            shapes=self.approximation.values,
+            gradients=self.approximation.gradients,
+            hessians=self.approximation.hessians,
+            integration_indices=self.quadrature.active,
+            integration_volume=self.quadrature.weights,
+            material_matrix=np.zeros_like(channel),
+            first_moment=self.quadrature.first_moments,
+            second_moment=self.quadrature.second_moments,
+            stabilization_material=channel,
+            stabilization_scale=self.stabilization_scale,
+        )
+        return stiffness.stiffness.tocsr()
 
 
 __all__ = [

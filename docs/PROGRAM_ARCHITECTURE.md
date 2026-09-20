@@ -1,6 +1,6 @@
 # NSNI-RKPM-DEV 程序架构与维护边界
 
-> 更新日期：2026-09-11。本文说明当前代码组织、TL/UL 隔离关系、计算数据流、并行方式、输出链路和维护约束。本轮变更摘要见 [`ARCHITECTURE_CHANGES_20260911.md`](ARCHITECTURE_CHANGES_20260911.md)。
+> 更新日期：2026-09-20。本文说明当前代码组织、TL/UL 隔离关系、计算数据流、并行方式、输出链路和维护约束。
 
 ## 1. 总体架构
 
@@ -265,8 +265,8 @@ runner
 `UpdatedLagrangianRKPMAssembler` 初始化时预计算每个积分点的局部自由度，并建立全局 3×3 BSR 块拓扑及其块索引。组装时残量使用连续 NumPy 数组；需要切线时仅将预分配的 BSR `data` 清零并写入新数值，而不是在迭代中构造 Python 三元组列表或重新排序稀疏结构。
 
 对三维 Punch Neo-Hookean，`src/assemble/numba_punch.py` 提供可选 Numba 后端：
-支持域、梯度和 Hessian 被打包为连续数组，积分点按 chunk 并行，内核使用线程
-私有局部缓冲区，再由 Python 层进行确定性归并。统一的
+内核直接读取 `ShapeFunctionData` 的 `offsets + flat_*` 统一支撑池，积分点按 chunk
+并行，使用线程私有局部缓冲区，再由 Python 层进行确定性归并。统一的
 `taichi_updated_lagrangian.py` 同时支持 Punch 和 twist 所用的可加性
 Neo-Hookean，并在设备端组装标准项及 full/isochoric 解析稳定化切线。后端由
 `assembly_backend` 显式选择。

@@ -41,6 +41,9 @@ class StepResult:
     max_plastic_strain: float
     n_plastic_points: int
     n_iterations: int
+    residual_norm: float = 0.0
+    internal_work: float = 0.0
+    external_work: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -133,7 +136,7 @@ def export_step_to_vtu(
         pressure=pressure_field,
         stress=stress_3d,
         title=title,
-        cells=None  # Point cloud
+        cells=result.model.cells,
     )
     
     return output_file
@@ -196,7 +199,8 @@ def export_to_csv(result: CaseResult, output_file: Path):
         # Header
         writer.writerow([
             'step', 'load_factor', 'pressure_MPa', 'u_r_inner', 
-            'max_plastic_strain', 'n_plastic_points', 'n_iterations'
+            'max_plastic_strain', 'n_plastic_points', 'n_iterations',
+            'residual_norm', 'internal_work', 'external_work'
         ])
         
         # Data rows
@@ -209,6 +213,9 @@ def export_to_csv(result: CaseResult, output_file: Path):
                 step.max_plastic_strain,
                 step.n_plastic_points,
                 step.n_iterations,
+                step.residual_norm,
+                step.internal_work,
+                step.external_work,
             ])
 
 
@@ -250,6 +257,7 @@ def export_metadata(result: CaseResult, output_file: Path):
             'horizon_factor': config.horizon_factor,
             'horizon': result.model.horizon,
             'spacing': result.model.spacing,
+            'stabilization_scale': config.stabilization_scale,
         },
         'solver': {
             'max_iterations': config.max_iterations,

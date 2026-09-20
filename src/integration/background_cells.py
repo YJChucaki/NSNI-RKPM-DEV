@@ -9,7 +9,7 @@ functions are integrated over it.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import ClassVar
 
 import numpy as np
@@ -108,6 +108,7 @@ class GaussIntegrationData:
     number_of_nodes: int
     cells: tuple[BackgroundCell, ...]
     background_node_count: int | None = None
+    cell_point_offsets: np.ndarray = field(init=False, repr=False)
     scheme_name: ClassVar[str] = "gauss-background-cells"
 
     def __post_init__(self) -> None:
@@ -136,6 +137,15 @@ class GaussIntegrationData:
         object.__setattr__(self, "number_of_nodes", node_count)
         object.__setattr__(self, "cells", cells)
         object.__setattr__(self, "background_node_count", background_node_count)
+        offsets = np.empty(len(cells)+1, dtype=np.int64)
+        offsets[0] = 0
+        np.cumsum(
+            np.fromiter(
+                (cell.weights.size for cell in cells),
+                dtype=np.int64, count=len(cells)),
+            out=offsets[1:])
+        offsets.setflags(write=False)
+        object.__setattr__(self, "cell_point_offsets", offsets)
 
     @property
     def dimension(self) -> int:
@@ -157,6 +167,16 @@ class GaussIntegrationData:
         weights = np.concatenate(
             [np.asarray(cell.weights, dtype=float) for cell in self.cells])
         return points, weights
+
+    def cell_point_slice(self, cell: int) -> slice:
+        """Return the flat integration-point slice belonging to one cell."""
+        if cell < 0:
+            cell += len(self.cells)
+        if cell < 0 or cell >= len(self.cells):
+            raise IndexError("background cell is out of range")
+        return slice(
+            int(self.cell_point_offsets[cell]),
+            int(self.cell_point_offsets[cell+1]))
 
 
 __all__ = [

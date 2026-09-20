@@ -35,7 +35,7 @@ src/
 │   └── model_builder.py          # 生成 ComputationalModel
 ├── approximation/
 │   ├── base.py                   # Approximation 协议
-│   ├── result.py                 # ShapeFunctionData
+│   ├── result.py                 # CSR 式 ShapeFunctionData 支撑池与逐点只读视图
 │   ├── kernels.py                # PD/RKPM 共用径向 B-spline 核及导数
 │   ├── peridynamics.py           # typed PD 键、梯度及六种方法入口
 │   ├── PD/                       # typed PD 公共导入包
@@ -46,10 +46,13 @@ src/
 │       ├── geometry.py            # RKPM 近似数据与再生诊断
 │       ├── rkpm2d.py              # typed 二维 RKPM
 │       └── rkpm3d.py              # typed 三维 RKPM
-├── materials/                    # Neo-Hookean、小变形 J2 弹塑性等本构
-│   └── j2_saturation.py          # J2 + 饱和各向同性硬化、radial return、一致切线
+├── materials/                    # Neo-Hookean、小变形及有限应变 J2 弹塑性
+│   ├── j2_saturation.py          # 小变形 J2 + 饱和硬化、一致切线
+│   ├── finite_strain_contracts.py # 有限应变状态、响应和异常合同
+│   └── finite_strain_j2.py       # 乘法分解 Hencky J2 与 dP/dF
 ├── formulations/
 │   ├── hyperelastic/             # Total-Lagrangian 运动学
+│   ├── finite_strain/             # 弹塑性总变形梯度重构
 │   └── updated_lagrangian/       # Updated-Lagrangian 运动学
 ├── assemble/
 │   ├── elasticity.py             # 二维/三维线弹性 K、f 和稳定化
@@ -57,21 +60,27 @@ src/
 │   ├── hyperelastic.py           # TL 超弹性内力和一致切线
 │   ├── geometry_adapters.py      # 外部几何对象到 typed 数据的转换
 │   ├── updated_lagrangian.py     # UL 超弹性残量、切线及后端分派
+│   ├── updated_lagrangian_backend.py # 后端选择与线程配置
 │   ├── small_strain_plasticity.py # 小变形 J2 状态感知残量/一致切线装配
+│   ├── finite_strain_plasticity.py # Gauss/NIRKPM 有限应变 J2 参考装配
+│   ├── finite_strain_stabilized_plasticity.py # NSRKPM/NSRKPMDEV 塑性 Taylor 装配
+│   ├── finite_strain_spatial.py  # 与参考装配等价的空间弱式适配
 │   ├── fbar.py                   # UL 重叠 dilatational-domain F-bar
 │   ├── numba_punch.py            # Punch 材料 Numba 装配后端
 │   ├── taichi_updated_lagrangian.py # 三维 UL 统一 Taichi 后端
 │   └── poisson/                  # 泊松刚度、Taylor/Gauss 积分和源项
-├── solvers/                      # 独立线性、TL/UL/小变形塑性 Newton 求解器
+├── solvers/                      # 独立线性、TL/UL、大小变形塑性 Newton 求解器
 │   ├── linear.py                 # LinearSystemSolver 与三类线性约束
+│   ├── finite_strain_plasticity.py # 状态安全切步、线搜索与提交
 │   └── small_strain_plasticity.py # 荷载步 + state_n/commit 的小变形弹塑性 Newton
 ├── integration/                  # 积分及稳定化扩展层
 │   ├── base.py                   # IntegrationScheme 抽象：模型可容纳的积分数据契约
 │   ├── nodal.py                  # 节点积分数据与归一化胞矩
-│   ├── background_cells.py       # 背景胞 Gauss 积分数据与参考规则
-│   ├── quadrature.py             # QuadratureData：两类方案统一的逐积分点视图
+│   ├── background_cells.py       # 背景胞 Gauss 数据、参考规则和 cell→point offsets
+│   ├── quadrature.py             # QuadratureData：逐积分点视图与显式层级 offsets
 │   └── stabilization/            # 稳定化策略扩展点
 ├── data_io/                      # 机器可读结果输出；避免与标准库 io 冲突
+│   ├── finite_strain_checkpoint.py # 有限应变提交状态 NPZ/JSON 续算
 │   └── vtk.py                    # 统一 VTK 写出
 ├── verification/                 # 制造解及数值误差验证扩展点
 └── postprocessing/               # 场恢复、误差及收敛分析扩展层
@@ -98,6 +107,16 @@ result = assembler.assemble()
 - `RkpmApproximationData` 提供支撑、形函数及其导数；
 - 材料和稳定化参数属于 assembler 配置，不属于离散数据；
 - 位移迭代量和载荷因子等运行状态由 solver 在每次装配时传入。
+
+`ShapeFunctionData` 以 `offsets + flat_supports` 作为支撑拓扑的唯一存储，
+`flat_values`、`flat_gradients`、`flat_hessians` 和三阶导数共享同一套 offsets。
+`supports`、`values`、`gradients`、`hessians` 等逐点属性只是这些连续数组的只读、
+零拷贝切片，用于兼容尚未迁移到平坦接口的 Python 组装代码。Numba 直接消费
+这些平坦数组；Taichi 仅在创建后端时复制一次到设备字段，不再构造填充矩阵。
+
+背景胞 Gauss 数据使用 `cell_point_offsets` 保存 cell→integration-point 的层级
+关系，`QuadratureData` 会保留该索引。当前没有为尚不存在的 FEM/IGA/DOF 流程
+预设通用索引框架；新增层级时继续使用有明确语义的 offsets 数组。
 
 TL/UL assembler 遵守相同边界。尚未改造为 typed model 的 TL 外部几何对象通过
 `assemble.geometry_adapters` 转换；UL 直接接收 typed model 与近似数据。
@@ -184,7 +203,7 @@ result = LinearAnalysis(
 ).run()
 
 coefficients = result.solution.coefficients
-nodal_coefficients = result.field
+nodal_coefficients = result.coefficient_field
 ```
 
 `LinearAnalysisResult` 同时保留 `model`、`approximation`、`system` 和 `solution`，
@@ -196,8 +215,21 @@ nodal_coefficients = result.field
 - `direct`：直接约束系数自由度，只适用于插值型近似或明确的系数/ghost 约束；
 - `none`：不从 model 创建边界约束，仍可传入额外 `FixedDofConstraints`。
 
-RKPM 的 `lagrange` 和 `penalty` 模式要求近似数据在 `model.nodes` 上按相同顺序
-求值，入口会主动检查这一不变量，避免把积分点数据误当成边界重构数据。
+RKPM 的 `lagrange` 和 `penalty` 模式分别使用积分点近似和节点边界近似。
+`run()` 在积分点装配，并按需在 `model.nodes` 上重新求值构造边界约束；
+两者坐标和顺序相同时复用已有数据。预装配流程通过
+`solve(approximation, system, boundary_approximation=nodal_data)` 提供边界数据。
+结果的 `coefficient_field` 是 RKPM 系数，`field` 仅保留为兼容别名，不是重构位移。
+
+非线性求解器统一接收 `constraints=NonlinearConstraintHandler(...)`；直接位移数组
+表示不随载荷改变的实际值，回调表示给定载荷参数下的实际值。线性加载幅值通过
+`load_scaled_displacement(amplitude)` 显式转换。TL 的乘子约束单独使用
+`linear_constraints` 参数。迁移示例见 [接口迁移说明](SOURCE_API_MIGRATION.md)。
+
+UL 后端选择和线程配置位于 `assemble/updated_lagrangian_backend.py`，
+统一连续支撑池由 `ShapeFunctionData` 持有，Numba/Taichi 按需导入。通用 VTK 写出仍在
+`data_io/vtk.py`，算例目录发现、
+默认范围和批量导出 CLI 位于 `benchmark/tools/export_vtk.py`。
 
 基础模块应使用功能路径，避免跨层循环依赖：
 

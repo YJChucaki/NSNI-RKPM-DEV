@@ -4,6 +4,7 @@ The package depends on approximation data, material responses and kinematics,
 but never on benchmark geometry or boundary-condition classes.
 """
 
+from .boundary_load import assemble_boundary_load
 from .elasticity import (
     ElasticAssemblyResult,
     LinearElasticRKPMAssembler,
@@ -62,8 +63,20 @@ from .small_strain_plasticity import (
     SmallStrainPlasticityRKPMAssembler,
     assemble_small_strain_plasticity,
 )
+from .finite_strain_plasticity import (
+    FiniteStrainAssemblyResult,
+    FiniteStrainNIRKPMAssembler,
+    FiniteStrainPlasticityRKPMAssembler,
+)
+from .finite_strain_spatial import FiniteStrainSpatialRKPMAssembler
+from .finite_strain_stabilized_plasticity import (
+    FiniteStrainNSRKPMAssembler,
+    FiniteStrainNSRKPMDEVAssembler,
+    FiniteStrainStabilizedPlasticityRKPMAssembler,
+)
 
 __all__ = [
+    "assemble_boundary_load",
     "AssemblyResult",
     "ASSEMBLY_BACKENDS",
     "AUTO_ASSEMBLY_THREADS",
@@ -72,6 +85,13 @@ __all__ = [
     "BondAssociatedPDAssembler",
     "CPDGLAssembler",
     "ElasticAssemblyResult",
+    "FiniteStrainAssemblyResult",
+    "FiniteStrainNIRKPMAssembler",
+    "FiniteStrainPlasticityRKPMAssembler",
+    "FiniteStrainSpatialRKPMAssembler",
+    "FiniteStrainStabilizedPlasticityRKPMAssembler",
+    "FiniteStrainNSRKPMAssembler",
+    "FiniteStrainNSRKPMDEVAssembler",
     "FBarDomain",
     "FBarDomainSet",
     "FBarProjectionState",

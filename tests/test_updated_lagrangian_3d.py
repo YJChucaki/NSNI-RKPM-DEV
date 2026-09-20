@@ -28,7 +28,7 @@ from assemble import taichi_updated_lagrangian  # noqa: E402
 
 def synthetic_3d_assembler(
         stabilization_scale=0.0, mode="none", assembly_backend="auto",
-        assembly_threads=1):
+        assembly_threads=1, support_sizes=None, assembly_chunk_size=256):
     signs = np.array([
         [sx, sy, sz]
         for sx in (-1.0, 1.0)
@@ -50,11 +50,20 @@ def synthetic_3d_assembler(
             second_moments=np.tile(np.eye(3)*0.04, (8, 1, 1)),
         ),
     )
+    supports = [np.arange(8, dtype=int) for _ in range(8)]
+    gradients = [gradient.copy() for _ in range(8)]
+    hessians = [hessian.copy() for _ in range(8)]
+    if support_sizes is not None:
+        if len(support_sizes) != 8:
+            raise ValueError("support_sizes must contain one size per point")
+        supports = [item[:size] for item, size in zip(supports, support_sizes)]
+        gradients = [item[:size] for item, size in zip(gradients, support_sizes)]
+        hessians = [item[:size] for item, size in zip(hessians, support_sizes)]
     approximation = RkpmApproximationData.from_arrays(
         evaluation_points=nodes,
-        supports=[np.arange(8, dtype=int) for _ in range(8)],
-        gradients=[gradient.copy() for _ in range(8)],
-        hessians=[hessian.copy() for _ in range(8)],
+        supports=supports,
+        gradients=gradients,
+        hessians=hessians,
     )
     return UpdatedLagrangianRKPMAssembler(
         model=model,
@@ -63,7 +72,8 @@ def synthetic_3d_assembler(
         stabilization_scale=stabilization_scale,
         stabilization_mode=mode,
         assembly_backend=assembly_backend,
-        assembly_threads=assembly_threads)
+        assembly_threads=assembly_threads,
+        assembly_chunk_size=assembly_chunk_size)
 
 
 class TestUpdatedLagrangianPunchMaterial(unittest.TestCase):
@@ -240,9 +250,16 @@ class TestUpdatedLagrangianThreeDimensionalAssembly(unittest.TestCase):
         self.assertEqual(ASSEMBLY_BACKENDS, ("python", "numba", "taichi_cpu"))
         python = synthetic_3d_assembler(0.0, "none", assembly_backend="python")
         self.assertEqual(python.assembly_backend_used, "python")
+        shape_data = python.approximation.shape_data
+        self.assertIs(python.support_offsets, shape_data.offsets)
+        self.assertIs(python.flat_supports, shape_data.flat_supports)
+        self.assertIs(python.flat_gradients, shape_data.flat_gradients)
+        self.assertIs(python.flat_hessians, shape_data.flat_hessians)
+        self.assertFalse(hasattr(python, "packed_supports"))
         if numba_punch.AVAILABLE:
             numba = synthetic_3d_assembler(0.0, "none", assembly_backend="numba")
             self.assertEqual(numba.assembly_backend_used, "numba")
+            self.assertFalse(hasattr(numba, "packed_supports"))
         if taichi_updated_lagrangian.AVAILABLE:
             taichi = synthetic_3d_assembler(0.0, "none", assembly_backend="taichi_cpu")
             self.assertEqual(taichi.assembly_backend_used, "taichi_cpu")
@@ -287,6 +304,43 @@ class TestUpdatedLagrangianThreeDimensionalAssembly(unittest.TestCase):
                 self.assertAlmostEqual(
                     numba_state.strain_energy,
                     python_state.strain_energy, places=11)
+
+    @unittest.skipUnless(
+        taichi_updated_lagrangian.AVAILABLE and numba_punch.AVAILABLE,
+        "optional Taichi and Numba are not installed")
+    def test_ragged_support_pool_matches_across_backends_and_chunks(self):
+        support_sizes = (4, 8, 5, 7, 6, 8, 4, 7)
+        expected_offsets = np.concatenate(([0], np.cumsum(support_sizes)))
+        for scale, mode in ((0.0, "none"), (0.7, "full"),
+                            (0.7, "isochoric")):
+            assemblers = {
+                backend: synthetic_3d_assembler(
+                    scale, mode, assembly_backend=backend,
+                    assembly_threads=1, support_sizes=support_sizes,
+                    assembly_chunk_size=3)
+                for backend in ("python", "numba", "taichi_cpu")
+            }
+            reference = assemblers["python"].assemble(
+                self.displacement, need_tangent=True)
+            for backend, assembler in assemblers.items():
+                with self.subTest(mode=mode, backend=backend):
+                    np.testing.assert_array_equal(
+                        assembler.support_offsets, expected_offsets)
+                    self.assertEqual(assembler.maximum_support, 8)
+                    result = assembler.assemble(
+                        self.displacement, need_tangent=True)
+                    np.testing.assert_allclose(
+                        result.residual, reference.residual,
+                        rtol=2.0e-11, atol=2.0e-9)
+                    np.testing.assert_allclose(
+                        result.tangent.toarray(), reference.tangent.toarray(),
+                        rtol=2.0e-11, atol=2.0e-7)
+                    self.assertAlmostEqual(
+                        result.minimum_jacobian,
+                        reference.minimum_jacobian, places=12)
+                    self.assertAlmostEqual(
+                        result.strain_energy,
+                        reference.strain_energy, places=10)
 
     @unittest.skipUnless(
         taichi_updated_lagrangian.AVAILABLE and numba_punch.AVAILABLE,

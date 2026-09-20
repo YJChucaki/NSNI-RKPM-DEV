@@ -204,12 +204,15 @@ if AVAILABLE:
                     f"{_INITIALIZED_ARCH}; create all backends with the same arch")
             self.assembler = assembler
             self.n = assembler.num_nodes
-            self.m = assembler.packed_supports.shape[1]
+            self.m = assembler.maximum_support
+            self.support_entry_count = int(assembler.support_offsets[-1])
             self.u = ti.field(ti.f64, shape=(self.n, 3))
-            self.supports = ti.field(ti.i32, shape=(self.n, self.m))
-            self.sizes = ti.field(ti.i32, shape=self.n)
-            self.grad = ti.field(ti.f64, shape=(self.n, self.m, 3))
-            self.hess = ti.field(ti.f64, shape=(self.n, self.m, 3, 3))
+            self.support_offsets = ti.field(ti.i64, shape=self.n+1)
+            self.supports = ti.field(ti.i32, shape=self.support_entry_count)
+            self.grad = ti.field(
+                ti.f64, shape=(self.support_entry_count, 3))
+            self.hess = ti.field(
+                ti.f64, shape=(self.support_entry_count, 3, 3))
             self.vol = ti.field(ti.f64, shape=self.n)
             self.moment = ti.field(ti.f64, shape=(self.n, 3, 3))
             self.force = ti.field(ti.f64, shape=assembler.num_dofs)
@@ -219,7 +222,7 @@ if AVAILABLE:
             self.block_positions = ti.field(
                 ti.i32, shape=assembler.local_block_positions.size)
             self.spatial_grad = ti.field(
-                ti.f64, shape=(self.n, self.m, 3))
+                ti.f64, shape=(self.support_entry_count, 3))
             self.tangent_data = ti.field(ti.f64, shape=(assembler.block_indices.size, 3, 3))
             self.mu = float(assembler.material.shear_modulus)
             self.kappa = float(assembler.material.bulk_modulus)
@@ -235,10 +238,11 @@ if AVAILABLE:
             self._load_geometry(assembler)
 
         def _load_geometry(self, a):
-            self.supports.from_numpy(a.packed_supports.astype(np.int32))
-            self.sizes.from_numpy(a.support_sizes.astype(np.int32))
-            self.grad.from_numpy(np.asarray(a.packed_gradients, dtype=np.float64))
-            self.hess.from_numpy(np.asarray(a.packed_hessians, dtype=np.float64))
+            self.support_offsets.from_numpy(np.asarray(
+                a.support_offsets, dtype=np.int64))
+            self.supports.from_numpy(np.asarray(a.flat_supports, dtype=np.int32))
+            self.grad.from_numpy(np.asarray(a.flat_gradients, dtype=np.float64))
+            self.hess.from_numpy(np.asarray(a.flat_hessians, dtype=np.float64))
             self.vol.from_numpy(np.asarray(a.integration_volume, dtype=np.float64))
             self.moment.from_numpy(np.asarray(a.centered_second_moment, dtype=np.float64))
             self.block_offsets.from_numpy(np.asarray(
@@ -249,13 +253,16 @@ if AVAILABLE:
         @ti.kernel
         def _assemble_standard(self, material_kind: ti.i32):
             for ip in range(self.n):
-                size = self.sizes[ip]
+                support_start = ti.cast(self.support_offsets[ip], ti.i32)
+                size = ti.cast(
+                    self.support_offsets[ip+1]-self.support_offsets[ip], ti.i32)
                 F = ti.Matrix.identity(ti.f64, 3)
                 for p in range(self.m):
                     if p < size:
-                        node = self.supports[ip, p]
+                        entry = support_start+p
+                        node = self.supports[entry]
                         for r, c in ti.ndrange(3, 3):
-                            F[r, c] += self.u[node, r] * self.grad[ip, p, c]
+                            F[r, c] += self.u[node, r] * self.grad[entry, c]
                 J = F.determinant()
                 self.jac[ip] = J
                 if J > 0.0:
@@ -285,11 +292,12 @@ if AVAILABLE:
                     Finv = F.inverse()
                     for p in range(self.m):
                         if p < size:
-                            node = self.supports[ip, p]
+                            entry = support_start+p
+                            node = self.supports[entry]
                             for component in ti.static(range(3)):
                                 value = 0.0
                                 for a, b in ti.ndrange(3, 3):
-                                    value += (self.grad[ip, p, b]
+                                    value += (self.grad[entry, b]
                                               * Finv[b, a] * sigma[component, a])
                                 ti.atomic_add(
                                     self.force[node * 3 + component],
@@ -300,13 +308,16 @@ if AVAILABLE:
         @ti.kernel
         def _assemble_standard_with_tangent(self, material_kind: ti.i32):
             for ip in range(self.n):
-                size = self.sizes[ip]
+                support_start = ti.cast(self.support_offsets[ip], ti.i32)
+                size = ti.cast(
+                    self.support_offsets[ip+1]-self.support_offsets[ip], ti.i32)
                 F = ti.Matrix.identity(ti.f64, 3)
                 for p in range(self.m):
                     if p < size:
-                        node = self.supports[ip, p]
+                        entry = support_start+p
+                        node = self.supports[entry]
                         for r, c in ti.ndrange(3, 3):
-                            F[r, c] += self.u[node, r] * self.grad[ip, p, c]
+                            F[r, c] += self.u[node, r] * self.grad[entry, c]
                 J = F.determinant()
                 self.jac[ip] = J
                 if J <= 0.0:
@@ -339,13 +350,14 @@ if AVAILABLE:
 
                 for p in range(self.m):
                     if p < size:
-                        node = self.supports[ip, p]
+                        entry = support_start+p
+                        node = self.supports[entry]
                         gp = ti.Vector.zero(ti.f64, 3)
                         for q in ti.static(range(3)):
                             for c in ti.static(range(3)):
-                                gp[c] += self.grad[ip, p, q] * Finv[q, c]
+                                gp[c] += self.grad[entry, q] * Finv[q, c]
                         for c in ti.static(range(3)):
-                            self.spatial_grad[ip, p, c] = gp[c]
+                            self.spatial_grad[entry, c] = gp[c]
                         for component in ti.static(range(3)):
                             value = 0.0
                             for a, b in ti.ndrange(3, 3):
@@ -361,7 +373,8 @@ if AVAILABLE:
                     for col_component in range(3):
                         dF = ti.Matrix.zero(ti.f64, 3, 3)
                         for c in range(3):
-                            dF[col_component, c] = self.grad[ip, col_particle, c]
+                            dF[col_component, c] = self.grad[
+                                support_start+col_particle, c]
                         L = dF @ Finv
                         trL = L[0, 0] + L[1, 1] + L[2, 2]
                         dE = (F.transpose() @ dF + dF.transpose() @ F) * 0.5
@@ -391,7 +404,8 @@ if AVAILABLE:
                             if row_particle >= size:
                                 continue
                             gp = ti.Vector([
-                                self.spatial_grad[ip, row_particle, component]
+                                self.spatial_grad[
+                                    support_start+row_particle, component]
                                 for component in ti.static(range(3))])
                             dpos = self.block_positions[
                                 ti.cast(self.block_offsets[ip], ti.i32)
@@ -418,13 +432,16 @@ if AVAILABLE:
                 material_kind: ti.i32):
             """Assemble residual including the NSRKPM stabilization channel."""
             for ip in range(self.n):
-                size = self.sizes[ip]
+                support_start = ti.cast(self.support_offsets[ip], ti.i32)
+                size = ti.cast(
+                    self.support_offsets[ip+1]-self.support_offsets[ip], ti.i32)
                 F = ti.Matrix.identity(ti.f64, 3)
                 for p in range(self.m):
                     if p < size:
-                        node = self.supports[ip, p]
+                        entry = support_start+p
+                        node = self.supports[entry]
                         for r, c in ti.ndrange(3, 3):
-                            F[r, c] += self.u[node, r] * self.grad[ip, p, c]
+                            F[r, c] += self.u[node, r] * self.grad[entry, c]
                 J = F.determinant()
                 self.jac[ip] = J
                 if J <= 0.0:
@@ -462,12 +479,13 @@ if AVAILABLE:
                     dF2 = ti.Matrix.zero(ti.f64, 3, 3)
                     for p in range(self.m):
                         if p < size:
-                            node = self.supports[ip, p]
+                            entry = support_start+p
+                            node = self.supports[entry]
                             for r, c in ti.ndrange(3, 3):
                                 value = self.u[node, r]
-                                dF0[r, c] += value * self.hess[ip, p, c, 0]
-                                dF1[r, c] += value * self.hess[ip, p, c, 1]
-                                dF2[r, c] += value * self.hess[ip, p, c, 2]
+                                dF0[r, c] += value * self.hess[entry, c, 0]
+                                dF1[r, c] += value * self.hess[entry, c, 1]
+                                dF2[r, c] += value * self.hess[entry, c, 2]
 
                     # sigma_,a = -alpha_a sigma + Q_a/J
                     grad_sigma0 = ti.Matrix.zero(ti.f64, 3, 3)
@@ -533,25 +551,26 @@ if AVAILABLE:
                     Finv = F.inverse()
                     for p in range(self.m):
                         if p < size:
-                            node = self.supports[ip, p]
+                            entry = support_start+p
+                            node = self.supports[entry]
                             gp = ti.Vector.zero(ti.f64, 3)
                             for q, c in ti.ndrange(3, 3):
-                                gp[c] += self.grad[ip, p, q] * Finv[q, c]
+                                gp[c] += self.grad[entry, q] * Finv[q, c]
                             for c in ti.static(range(3)):
-                                self.spatial_grad[ip, p, c] = gp[c]
+                                self.spatial_grad[entry, c] = gp[c]
                             hs0 = (
                                 Finv.transpose() @ ti.Vector([
-                                    self.hess[ip, p, q, 0]
+                                    self.hess[entry, q, 0]
                                     for q in ti.static(range(3))])
                                 - Finv.transpose() @ dF0.transpose() @ gp)
                             hs1 = (
                                 Finv.transpose() @ ti.Vector([
-                                    self.hess[ip, p, q, 1]
+                                    self.hess[entry, q, 1]
                                     for q in ti.static(range(3))])
                                 - Finv.transpose() @ dF1.transpose() @ gp)
                             hs2 = (
                                 Finv.transpose() @ ti.Vector([
-                                    self.hess[ip, p, q, 2]
+                                    self.hess[entry, q, 2]
                                     for q in ti.static(range(3))])
                                 - Finv.transpose() @ dF2.transpose() @ gp)
                             for component in ti.static(range(3)):
@@ -583,20 +602,23 @@ if AVAILABLE:
                 material_kind: ti.i32):
             """Analytic stabilized tangent with compact direction loops."""
             for ip in range(self.n):
-                size = self.sizes[ip]
+                support_start = ti.cast(self.support_offsets[ip], ti.i32)
+                size = ti.cast(
+                    self.support_offsets[ip+1]-self.support_offsets[ip], ti.i32)
                 F = ti.Matrix.identity(ti.f64, 3)
                 gradF = ti.Matrix.zero(ti.f64, 9, 3)
                 for particle in range(self.m):
                     if particle < size:
-                        node = self.supports[ip, particle]
+                        entry = support_start+particle
+                        node = self.supports[entry]
                         for row, column in ti.ndrange(3, 3):
                             value = self.u[node, row]
                             F[row, column] += (
-                                value * self.grad[ip, particle, column])
+                                value * self.grad[entry, column])
                             for direction in range(3):
                                 gradF[3 * direction + row, column] += (
                                     value * self.hess[
-                                        ip, particle, column, direction])
+                                        entry, column, direction])
                 J = F.determinant()
                 if J <= 0.0:
                     continue
@@ -663,14 +685,15 @@ if AVAILABLE:
                     for col_component in range(3):
                         dF = ti.Matrix.zero(ti.f64, 3, 3)
                         grad_dF = ti.Matrix.zero(ti.f64, 9, 3)
+                        col_entry = support_start+col_particle
                         for column in range(3):
                             dF[col_component, column] = self.grad[
-                                ip, col_particle, column]
+                                col_entry, column]
                             for direction in range(3):
                                 grad_dF[
                                     3 * direction + col_component, column
                                 ] = self.hess[
-                                    ip, col_particle, column, direction]
+                                    col_entry, column, direction]
 
                         L = dF @ Finv
                         trL = self._trace(L)
@@ -762,7 +785,7 @@ if AVAILABLE:
                                 continue
                             gp = ti.Vector([
                                 self.spatial_grad[
-                                    ip, row_particle, component]
+                                    support_start+row_particle, component]
                                 for component in ti.static(range(3))])
                             grad2_phi = ti.Matrix.zero(ti.f64, 3, 3)
                             for direction in range(3):
@@ -771,7 +794,8 @@ if AVAILABLE:
                                 reference_hessian = ti.Vector.zero(ti.f64, 3)
                                 for source in range(3):
                                     reference_hessian[source] = self.hess[
-                                        ip, row_particle, source, direction]
+                                        support_start+row_particle,
+                                        source, direction]
                                 hs = (
                                     Finv.transpose() @ reference_hessian
                                     - Finv.transpose()

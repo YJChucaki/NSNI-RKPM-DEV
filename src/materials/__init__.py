@@ -22,15 +22,35 @@ from .updated_lagrangian import (
     UpdatedLagrangianPunchNeoHookean,
     VolumetricResponse,
 )
+from .finite_strain_contracts import (
+    FiniteStrainJ2Material,
+    FiniteStrainJ2State,
+    FiniteStrainMaterialIntegrationError,
+    FiniteStrainMaterialResponse,
+    FiniteStrainNewtonConvergenceError,
+    FiniteStrainObservedFields,
+    InvalidDeformationError,
+    InvalidMaterialStateError,
+)
+from .finite_strain_j2 import FiniteStrainJ2Hencky
 
 __all__ = [
     "ElguedjNeoHookean",
+    "FiniteStrainJ2Hencky",
+    "FiniteStrainJ2Material",
+    "FiniteStrainJ2State",
+    "FiniteStrainMaterialIntegrationError",
+    "FiniteStrainMaterialResponse",
+    "FiniteStrainNewtonConvergenceError",
+    "FiniteStrainObservedFields",
     "J2LinearPlasticity",
     "J2LinearResponse",
     "J2LinearState",
     "J2PointResponse",
     "J2SaturationPlasticity",
     "J2State",
+    "InvalidDeformationError",
+    "InvalidMaterialStateError",
     "LinearElasticIsotropic",
     "MaterialIntegrationError",
     "MaterialResponse",

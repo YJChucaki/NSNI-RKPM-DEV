@@ -21,6 +21,11 @@ from .metrics import (
     rms,
     rms_error,
 )
+from .finite_strain_plasticity import (
+    equivalent_kirchhoff_stress,
+    plastic_metric_determinant,
+    recover_physical_displacement,
+)
 
 __all__ = [
     "recover_field", "recover_field_gradient",
@@ -28,4 +33,6 @@ __all__ = [
     "l2_norm", "rms", "l2_error", "rms_error", "relative_l2_error",
     "convergence_rate",
     "field_error_metrics",
+    "recover_physical_displacement", "plastic_metric_determinant",
+    "equivalent_kirchhoff_stress",
 ]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from core.polygon import polygon_moments, signed_polygon_area
 from integration.nodal import NodalIntegrationData
 
 from .mesh import MeshData
@@ -41,32 +42,10 @@ def _polygon_moments(
         polygon: np.ndarray,
         center: np.ndarray,
         ) -> tuple[float, np.ndarray, np.ndarray]:
-    x, y = polygon[:, 0], polygon[:, 1]
-    next_x, next_y = np.roll(x, -1), np.roll(y, -1)
-    cross = x*next_y-next_x*y
-    signed_area = 0.5*np.sum(cross)
+    signed_area = signed_polygon_area(polygon)
     if abs(signed_area) <= 1.0e-20:
         raise ValueError("mesh contains a zero-area integration subcell")
-    if signed_area < 0.0:
-        cross = -cross
-        signed_area = -signed_area
-    mean_x = np.sum((x+next_x)*cross)/(6.0*signed_area)
-    mean_y = np.sum((y+next_y)*cross)/(6.0*signed_area)
-    mean_xx = np.sum(
-        (x*x+x*next_x+next_x*next_x)*cross)/(12.0*signed_area)
-    mean_yy = np.sum(
-        (y*y+y*next_y+next_y*next_y)*cross)/(12.0*signed_area)
-    mean_xy = np.sum(
-        (2.0*x*y+x*next_y+next_x*y+2.0*next_x*next_y)*cross
-        )/(24.0*signed_area)
-    first = np.array([mean_x-center[0], mean_y-center[1]])
-    second = np.array([
-        [mean_xx-2.0*center[0]*mean_x+center[0]**2,
-         mean_xy-center[0]*mean_y-center[1]*mean_x+center[0]*center[1]],
-        [mean_xy-center[0]*mean_y-center[1]*mean_x+center[0]*center[1],
-         mean_yy-2.0*center[1]*mean_y+center[1]**2],
-    ])
-    return signed_area, first, second
+    return polygon_moments(polygon, center, signed_area=signed_area)
 
 
 def _tetrahedron_raw_moments(

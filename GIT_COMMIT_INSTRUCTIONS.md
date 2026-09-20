@@ -41,12 +41,6 @@ git add benchmark/thick_cylinder_linear_hardening/results/
 git add benchmark/thick_cylinder_linear_hardening/vtu_output/
 ```
 
-### 5. 更新的进度文档
-
-```bash
-git add docs/DEVELOPMENT_PROGRESS.md
-```
-
 ## 提交命令
 
 ```bash
@@ -54,7 +48,6 @@ cd /home/enine/Documents/Python/NSNI-RKPM-DEV
 
 # 添加所有重构相关文件
 git add benchmark/thick_cylinder_linear_hardening/
-git add docs/DEVELOPMENT_PROGRESS.md
 
 # 提交更改
 git commit -m "Refactor thick_cylinder_linear_hardening: simplify architecture
@@ -108,7 +101,7 @@ Documentation:
 - Added REFACTORING_SUMMARY.md with detailed analysis
 - Added REFACTORING_COMPLETE.md with usage guide
 - Added test_refactoring.py for validation
-- Updated DEVELOPMENT_PROGRESS.md"
+"
 ```
 
 ## 验证提交前的状态
@@ -183,4 +176,3 @@ rm *.backup
 
 - `benchmark/thick_cylinder_linear_hardening/REFACTORING_SUMMARY.md` - 详细分析
 - `benchmark/thick_cylinder_linear_hardening/REFACTORING_COMPLETE.md` - 完整报告
-- `docs/DEVELOPMENT_PROGRESS.md` - 更新的开发进度

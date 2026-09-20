@@ -62,12 +62,18 @@ class LinearAnalysisResult:
     system: LinearSystem
     solution: LinearSolveResult
     field_dimension: int
+    boundary_approximation: ApproximationEvaluation | None = None
 
     @property
-    def field(self) -> np.ndarray:
+    def coefficient_field(self) -> np.ndarray:
         """Coefficient field reshaped as ``(model nodes, field components)``."""
         return self.solution.coefficients.reshape(
             self.model.number_of_nodes, self.field_dimension)
+
+    @property
+    def field(self) -> np.ndarray:
+        """Compatibility alias for coefficient_field, not reconstructed displacement."""
+        return self.coefficient_field
 
 
 class LinearAnalysis:
@@ -131,12 +137,27 @@ class LinearAnalysis:
         system = self.assemble(self.model, approximation)
         if not isinstance(system, LinearSystem):
             raise TypeError("assembly callable must return a LinearSystem")
-        return self.solve(approximation, system)
+        boundary_approximation = None
+        if (self.options.boundary_enforcement in ("lagrange", "penalty")
+                and self.model.boundary_conditions):
+            points = approximation.evaluation_points
+            if (points.shape == self.model.nodes.shape
+                    and np.allclose(points, self.model.nodes,
+                                    rtol=1.0e-12, atol=1.0e-14)):
+                boundary_approximation = approximation
+            else:
+                boundary_approximation = self.approximation_method.evaluate(
+                    self.model, self.model.nodes)
+        return self.solve(
+            approximation, system,
+            boundary_approximation=boundary_approximation)
 
     def solve(
             self,
             approximation: ApproximationEvaluation,
-            system: LinearSystem) -> LinearAnalysisResult:
+            system: LinearSystem, *,
+            boundary_approximation: ApproximationEvaluation | None = None,
+            ) -> LinearAnalysisResult:
         """Apply model constraints and solve a preassembled linear system."""
         if (not hasattr(approximation, "evaluation_points")
                 or not hasattr(approximation, "shape_data")):
@@ -164,14 +185,16 @@ class LinearAnalysis:
             )
         elif (enforcement in ("lagrange", "penalty")
               and self.model.boundary_conditions):
-            if not isinstance(approximation, RkpmApproximationData):
+            if boundary_approximation is None:
+                boundary_approximation = approximation
+            if not isinstance(boundary_approximation, RkpmApproximationData):
                 raise TypeError(
                     "lagrange and penalty boundary reconstruction currently "
                     "require RkpmApproximationData; use direct enforcement "
                     "for nodal PD coefficients")
-            if (approximation.evaluation_points.shape != self.model.nodes.shape
+            if (boundary_approximation.evaluation_points.shape != self.model.nodes.shape
                     or not np.allclose(
-                        approximation.evaluation_points,
+                        boundary_approximation.evaluation_points,
                         self.model.nodes,
                         rtol=1.0e-12,
                         atol=1.0e-14)):
@@ -179,7 +202,7 @@ class LinearAnalysis:
                     "RKPM boundary enforcement requires approximation data "
                     "evaluated at model nodes")
             constraints = build_rkpm_dirichlet_constraints(
-                self.model, approximation, field_dimension)
+                self.model, boundary_approximation, field_dimension)
             if enforcement == "penalty":
                 penalty = PenaltyConstraints(
                     constraints.matrix,
@@ -203,4 +226,5 @@ class LinearAnalysis:
             system=system,
             solution=solution,
             field_dimension=field_dimension,
+            boundary_approximation=boundary_approximation,
         )

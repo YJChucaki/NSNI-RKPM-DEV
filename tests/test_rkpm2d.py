@@ -86,6 +86,35 @@ class TestRKPM2D(unittest.TestCase):
         np.testing.assert_allclose(result.evaluation_points, model.nodes)
         self.assertEqual(len(result.shape_data.values), model.number_of_nodes)
 
+    def test_shape_fields_share_one_readonly_support_pool(self):
+        model, spacing = regular_model()
+        result = RKPM2D(RKPMOptions(horizon=2.5*spacing)).evaluate(
+            model, np.array([[-0.5, 0.0], [0.0, 0.0], [0.5, 0.0]]))
+        data = result.shape_data
+
+        self.assertEqual(data.offsets.shape, (4,))
+        np.testing.assert_array_equal(data.support_sizes, np.diff(data.offsets))
+        for point in range(len(data)):
+            selection = data.point_slice(point)
+            self.assertTrue(np.shares_memory(
+                data.supports[point], data.flat_supports))
+            self.assertTrue(np.shares_memory(
+                data.values[point], data.flat_values))
+            self.assertTrue(np.shares_memory(
+                data.gradients[point], data.flat_gradients))
+            self.assertTrue(np.shares_memory(
+                data.hessians[point], data.flat_hessians))
+            np.testing.assert_array_equal(
+                data.supports[point], data.flat_supports[selection])
+        self.assertFalse(data.flat_supports.flags.writeable)
+        self.assertFalse(data.flat_gradients.flags.writeable)
+        with self.assertRaises(ValueError):
+            data.supports[0][0] = -1
+
+        self.assertTrue(np.shares_memory(
+            result.implicit_gradients[0], result.flat_implicit_gradients))
+        self.assertFalse(result.flat_implicit_gradients.flags.writeable)
+
     def test_rejects_wrong_dimension_and_ill_conditioned_support(self):
         model_1d = ComputationalModel(np.array([[0.0], [1.0]]))
         approximation = RKPM2D(RKPMOptions(horizon=1.0))

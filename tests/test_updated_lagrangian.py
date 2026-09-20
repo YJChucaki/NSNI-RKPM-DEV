@@ -20,6 +20,7 @@ from core.tensor import (  # noqa: E402
 )
 from integration import NodalIntegrationData  # noqa: E402
 from materials import UpdatedLagrangianNeoHookean  # noqa: E402
+from solvers.constraints import NonlinearConstraintHandler
 from solvers import (  # noqa: E402
     AlgebraicSolveResult,
     LinearSystemSolver,
@@ -201,14 +202,20 @@ class TestUpdatedLagrangianAssembly(unittest.TestCase):
         fixed = np.setdiff1d(np.arange(assembler.num_dofs), [free_dof])
         reported_iterations = []
         solver = UpdatedLagrangianNewtonSolver(
-            assembler, force, fixed_dofs=fixed,
+            assembler,
+            force,
+            constraints=NonlinearConstraintHandler(
+                assembler.num_dofs,
+                fixed_dofs=fixed,
+            ),
             options=ULNewtonOptions(
                 load_steps=2, maximum_iterations=15,
                 residual_tolerance=1.0e-10,
                 line_search_reduction=0.5,
                 minimum_step_length=1.0e-7,
                 armijo_coefficient=1.0e-4),
-            iteration_callback=reported_iterations.append)
+            iteration_callback=reported_iterations.append,
+        )
         result = solver.solve()
         self.assertEqual(reported_iterations, list(result.iterations))
         state = assembler.assemble(
@@ -222,8 +229,12 @@ class TestUpdatedLagrangianAssembly(unittest.TestCase):
         assembler = synthetic_spatial_assembler(0.0)
         with self.assertRaisesRegex(ValueError, "requires explicit ULNewtonOptions"):
             UpdatedLagrangianNewtonSolver(
-                assembler, np.zeros(assembler.num_dofs),
-                fixed_dofs=np.arange(assembler.num_dofs),
+                assembler,
+                np.zeros(assembler.num_dofs),
+                constraints=NonlinearConstraintHandler(
+                    assembler.num_dofs,
+                    fixed_dofs=np.arange(assembler.num_dofs),
+                ),
             )
 
     def test_newton_solver_accepts_injected_constraint_and_linear_solvers(self):
@@ -276,7 +287,10 @@ class TestUpdatedLagrangianAssembly(unittest.TestCase):
         solver = UpdatedLagrangianNewtonSolver(
             assembler,
             force,
-            fixed_dofs=fixed,
+            constraints=NonlinearConstraintHandler(
+                assembler.num_dofs,
+                fixed_dofs=fixed,
+            ),
             linear_solver=UnconvergedLinearSolver(),
             options=ULNewtonOptions(
                 load_steps=1,
@@ -300,7 +314,10 @@ class TestUpdatedLagrangianAssembly(unittest.TestCase):
         solver = UpdatedLagrangianArcLengthSolver(
             assembler,
             force,
-            fixed_dofs=fixed,
+            constraints=NonlinearConstraintHandler(
+                assembler.num_dofs,
+                fixed_dofs=fixed,
+            ),
             options=ULArcLengthOptions(
                 arc_steps=1,
                 arc_length=radius,
@@ -332,8 +349,11 @@ class TestUpdatedLagrangianAssembly(unittest.TestCase):
         solver = UpdatedLagrangianArcLengthSolver(
             assembler,
             np.zeros(assembler.num_dofs),
-            fixed_dofs=fixed,
-            prescribed_values=lambda load: np.full(fixed.size, load),
+            constraints=NonlinearConstraintHandler(
+                assembler.num_dofs,
+                fixed_dofs=fixed,
+                prescribed_values=lambda load: np.full(fixed.size, load),
+            ),
             options=ULArcLengthOptions(
                 arc_steps=1,
                 arc_length=0.1,

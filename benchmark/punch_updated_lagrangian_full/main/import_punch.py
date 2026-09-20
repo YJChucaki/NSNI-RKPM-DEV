@@ -16,6 +16,7 @@ import numpy as np
 
 
 from approximation.meshfree import RKPM3D, RKPM3DOptions
+from approximation.meshfree.geometry import RkpmApproximationData
 from core import ComputationalModel, DirichletCondition
 from integration import NodalIntegrationData
 from materials import UpdatedLagrangianPunchNeoHookean
@@ -88,8 +89,8 @@ class PunchImportedModel:
     case: PunchInput
     disc: PunchDiscretization
     model: ComputationalModel
-    approx_ip: object
-    approx_node: object
+    approx_ip: RkpmApproximationData
+    approx_node: RkpmApproximationData
     material: UpdatedLagrangianPunchNeoHookean
     stabilization_mode: str
     stabilization_scale: float
@@ -161,8 +162,8 @@ class PunchSetup:
     boundary: PunchBoundaryConditions
     disc: PunchDiscretization
     model: ComputationalModel
-    approx_ip: object
-    approx_node: object
+    approx_ip: RkpmApproximationData
+    approx_node: RkpmApproximationData
     material: UpdatedLagrangianPunchNeoHookean
     assembler: UpdatedLagrangianRKPMAssembler
     constraints: NonlinearConstraintHandler
@@ -327,7 +328,8 @@ def import_mesh(mesh_path: Path) -> PunchDiscretization:
 
 def build_model_and_rkpm(
         case: PunchInput,
-        ) -> tuple[PunchDiscretization, ComputationalModel, object, object]:
+        ) -> tuple[PunchDiscretization, ComputationalModel,
+                   RkpmApproximationData, RkpmApproximationData]:
     """Build the boundary-free model and evaluate RKPM at cells and nodes."""
     disc = import_mesh(case.mesh_path)
     model = build_model(

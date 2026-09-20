@@ -7,6 +7,7 @@ import csv
 from pathlib import Path
 
 import matplotlib.pyplot as plt
+from matplotlib.ticker import PercentFormatter
 
 from common import DEFAULT_DATA_ROOT
 
@@ -109,6 +110,82 @@ def plot_comparison(assembly: list[dict], solver: list[dict], output_dir: Path) 
     plt.close(figure)
 
 
+def plot_taichi_pardiso(assembly: list[dict], solver: list[dict], output_dir: Path) -> None:
+    """Compare measured R+K assembly and full PARDISO strong scaling."""
+    groups = [
+        ("Taichi 装配（残差＋切线刚度）", "#007F86", [
+            row for row in assembly if row["need_tangent"].lower() == "true"]),
+        ("PARDISO 完整求解", "#D66A24", [
+            row for row in solver
+            if row["solver"] == "MKL PARDISO" and row["mode"] == "full"]),
+    ]
+    if any(not rows for _, _, rows in groups):
+        return
+    # A single curve must correspond to one fixed workload.
+    for _, _, rows in groups:
+        identities = {
+            (r.get("mesh"), r.get("method"), r.get("state"), r.get("matrix"))
+            for r in rows
+        }
+        if len(identities) != 1 or len({r["threads"] for r in rows}) != len(rows):
+            raise ValueError("Taichi/PARDISO comparison requires one workload per series")
+    with plt.rc_context({"font.family": "Noto Sans CJK JP", "font.size": 11,
+                         "axes.spines.top": False, "axes.spines.right": False}):
+        fig, axes = plt.subplots(2, 2, figsize=(13, 9))
+        titles = ["(a) 单次操作耗时", "(b) 相对单线程加速比",
+                  "(c) 并行效率", "(d) 相邻线程配置的耗时降幅"]
+        ylabels = ["中位耗时 / s（对数坐标）", "加速比  S(p) = T(1) / T(p)",
+                   "效率  E(p) = S(p) / p", "耗时降幅（负值表示变慢）"]
+        ticks = sorted({int(r["threads"]) for _, _, rows in groups for r in rows})
+        for label, color, rows in groups:
+            rows = sorted(rows, key=lambda r: int(r["threads"]))
+            x = [int(r["threads"]) for r in rows]
+            t = [float(r["median_s"]) for r in rows]
+            baseline = t[x.index(1)]
+            speedup = [baseline / value for value in t]
+            axes[0, 0].plot(x, t, "o-", color=color, label=label, linewidth=2)
+            axes[0, 0].fill_between(
+                x, [float(r["min_s"]) for r in rows],
+                [float(r["max_s"]) for r in rows], color=color, alpha=0.13)
+            best = min(range(len(t)), key=t.__getitem__)
+            axes[0, 0].annotate(
+                f"最低中位耗时：{x[best]} 线程，{t[best]:.3f} s",
+                (x[best], t[best]), xytext=(-8, 18), textcoords="offset points",
+                ha="right", color=color, fontsize=10,
+                arrowprops={"arrowstyle": "-", "color": color})
+            axes[0, 1].plot(x, speedup, "o-", color=color, linewidth=2)
+            axes[1, 0].plot(x, [s / p for s, p in zip(speedup, x)],
+                            "o-", color=color, linewidth=2)
+            axes[1, 1].plot(x[1:], [1 - b / a for a, b in zip(t, t[1:])],
+                            "o-", color=color, linewidth=2)
+        axes[0, 0].set_yscale("log")
+        axes[0, 1].plot(ticks, ticks, "--", color="#999999", label="理想线性加速")
+        axes[0, 1].legend(frameon=False, fontsize=9)
+        axes[1, 0].axhline(1, color="#999999", linestyle="--")
+        axes[1, 0].set_ylim(0, 1.07)
+        axes[1, 1].axhline(0, color="#999999", linestyle="--")
+        for axis in axes[1]:
+            axis.yaxis.set_major_formatter(PercentFormatter(1))
+        for axis, title, ylabel in zip(axes.flat, titles, ylabels):
+            axis.set_title(title, loc="left", fontweight="bold")
+            axis.set_xscale("log", base=2)
+            axis.set_xticks(ticks, [str(p) for p in ticks])
+            axis.set_xlabel("配置的 CPU 线程数 p")
+            axis.set_ylabel(ylabel)
+            axis.grid(alpha=0.2, linestyle="--")
+        fig.suptitle("Taichi 装配与 PARDISO 求解：CPU 强扩展效率", fontsize=19, y=0.985)
+        fig.legend(*axes[0, 0].get_legend_handles_labels(), loc="upper center",
+                   bbox_to_anchor=(0.5, 0.945), ncol=2, frameon=False)
+        fig.text(0.5, 0.025,
+                 "固定工作量；曲线采用中位数，阴影为实测最小–最大值（非置信区间）。\n"
+                 "PARDISO full 包含均衡化、分析、分解、求解及残差检查；各阶段独立计时。",
+                 ha="center", fontsize=10, color="#555555")
+        fig.tight_layout(rect=(0, 0.075, 1, 0.9), h_pad=2, w_pad=2)
+        for extension in ("png", "svg"):
+            fig.savefig(output_dir / f"taichi_pardiso_cpu_analysis.{extension}", dpi=220)
+        plt.close(fig)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_ROOT)
@@ -129,6 +206,7 @@ def main() -> None:
         output_prefix="taichi_solver",
         title="Taichi SparseSolver CPU strong scaling")
     plot_comparison(assembly, solver, output_dir)
+    plot_taichi_pardiso(assembly, solver, output_dir)
     print(f"[plot] figures written to {output_dir}")
 
 
