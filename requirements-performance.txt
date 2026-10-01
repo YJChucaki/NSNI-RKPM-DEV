@@ -1,4 +1,0 @@
-# Optional compiled assembly and sparse direct-solve backends for 3-D UL cases.
-numba>=0.61
-pypardiso>=0.4.7
-taichi>=1.7

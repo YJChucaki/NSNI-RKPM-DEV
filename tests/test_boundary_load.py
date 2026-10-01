@@ -15,6 +15,43 @@ from preprocessing.readers import read_msh
 
 
 class BoundaryLoadTests(unittest.TestCase):
+    def test_hex8_quad_traction_and_pressure_resultants(self):
+        from preprocessing import create_structured_hex8_mesh
+
+        mesh = create_structured_hex8_mesh(
+            [0., 0., 0.], [1., 1., 1.], (1, 1, 1),
+            include_boundary_faces=True)
+        traction = assemble_boundary_load(
+            mesh, "x_max", traction=[2., 3., 4.]).reshape(-1, 3)
+        np.testing.assert_allclose(traction.sum(axis=0), [2., 3., 4.])
+        moment = np.cross(mesh.points, traction).sum(axis=0)
+        np.testing.assert_allclose(moment, np.cross([1., .5, .5], [2., 3., 4.]))
+        pressure = assemble_boundary_load(
+            mesh, "x_max", pressure=5.).reshape(-1, 3)
+        np.testing.assert_allclose(pressure.sum(axis=0), [-5., 0., 0.], atol=1.e-14)
+
+    def test_hex8_pressure_ignores_face_node_orientation(self):
+        from preprocessing import create_structured_hex8_mesh
+
+        mesh = create_structured_hex8_mesh(
+            [0., 0., 0.], [1., 1., 1.], (1, 1, 1),
+            include_boundary_faces=True)
+        expected = assemble_boundary_load(mesh, "z_max", pressure=2.)
+        mesh.cells[1].connectivity[:] = mesh.cells[1].connectivity[:, ::-1]
+        actual = assemble_boundary_load(mesh, "z_max", pressure=2.)
+        np.testing.assert_allclose(actual, expected, atol=1.e-15)
+
+    def test_closed_hex8_pressure_has_zero_resultant(self):
+        from preprocessing import create_structured_hex8_mesh
+
+        mesh = create_structured_hex8_mesh(
+            [-1., -2., -.5], [2., 1., 1.5], (2, 2, 2),
+            include_boundary_faces=True)
+        force = assemble_boundary_load(
+            mesh, "boundary", pressure=3.).reshape(-1, 3)
+        np.testing.assert_allclose(force.sum(axis=0), 0., atol=5.e-14)
+        np.testing.assert_allclose(
+            np.cross(mesh.points, force).sum(axis=0), 0., atol=5.e-14)
     def rectangle(self, reverse=False):
         edges = np.array([[0, 1], [1, 2], [2, 3], [3, 0]])
         if reverse:

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
+from core.elements import HEX8_REFERENCE_NODES
 from integration.background_cells import (
     BackgroundCell,
     GaussIntegrationData,
@@ -114,10 +115,7 @@ def _map_tensor(
     reference, reference_weights = tensor_product_gauss_rule(order, dimension)
     signs = (np.array([
         [-1, -1], [1, -1], [1, 1], [-1, 1],
-    ]) if dimension == 2 else np.array([
-        [-1, -1, -1], [1, -1, -1], [1, 1, -1], [-1, 1, -1],
-        [-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1],
-    ]))
+    ]) if dimension == 2 else HEX8_REFERENCE_NODES)
     shapes, gradients = _tensor_shape(reference, signs)
     points = shapes @ vertices
     weights = np.empty(reference_weights.size)

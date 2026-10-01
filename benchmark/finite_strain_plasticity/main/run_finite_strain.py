@@ -25,6 +25,12 @@ from assemble import (  # noqa: E402
     FiniteStrainNSRKPMDEVAssembler,
     FiniteStrainNIRKPMAssembler,
     FiniteStrainPlasticityRKPMAssembler,
+    NumbaFiniteStrainNIRKPMAssembler,
+    NumbaFiniteStrainNSRKPMAssembler,
+    NumbaFiniteStrainNSRKPMDEVAssembler,
+    TaichiFiniteStrainNIRKPMAssembler,
+    TaichiFiniteStrainNSRKPMAssembler,
+    TaichiFiniteStrainNSRKPMDEVAssembler,
 )
 from core import ComputationalModel  # noqa: E402
 from data_io import load_checkpoint, save_checkpoint  # noqa: E402
@@ -34,7 +40,10 @@ from integration import (  # noqa: E402
     GaussIntegrationData,
     NodalIntegrationData,
 )
-from materials import FiniteStrainJ2Hencky  # noqa: E402
+from materials import (  # noqa: E402
+    FiniteStrainJ2Hencky,
+    NumbaFiniteStrainJ2Hencky,
+)
 from solvers import (  # noqa: E402
     FiniteStrainExternalLoad,
     FiniteStrainNewtonOptions,
@@ -44,8 +53,11 @@ from solvers import (  # noqa: E402
 )
 
 
-def build_case(case: str, method: str = "GAUSS"):
+def build_case(case: str, method: str = "GAUSS", backend: str = "NUMPY"):
     method = str(method).upper()
+    backend = str(backend).upper()
+    if backend not in ("NUMPY", "NUMBA", "TAICHI"):
+        raise ValueError("backend must be NUMPY, NUMBA, or TAICHI")
     nodes = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]])
     point = np.array([[0.0, 0.0, 0.0]])
     support = np.array([0, 1])
@@ -73,7 +85,16 @@ def build_case(case: str, method: str = "GAUSS"):
         hessians=[np.zeros((2, 3, 3)) for _ in supports])
     model = ComputationalModel(
         nodes=nodes, integration_data=integration_data)
-    material = FiniteStrainJ2Hencky(
+    material_type = {
+        "NUMPY": FiniteStrainJ2Hencky,
+        "NUMBA": NumbaFiniteStrainJ2Hencky,
+    }.get(backend)
+    if backend == "TAICHI":
+        from materials.finite_strain_j2_taichi import (  # noqa: E402
+            TaichiFiniteStrainJ2Hencky,
+        )
+        material_type = TaichiFiniteStrainJ2Hencky
+    material = material_type(
         young_modulus=210_000.0, poisson_ratio=0.3,
         initial_yield_stress=100.0, linear_hardening=1_000.0,
         saturation_increment=150.0, saturation_rate=10.0)
@@ -83,6 +104,18 @@ def build_case(case: str, method: str = "GAUSS"):
         "NSRKPM": FiniteStrainNSRKPMAssembler,
         "NSRKPMDEV": FiniteStrainNSRKPMDEVAssembler,
     }[method]
+    if backend == "NUMBA":
+        assembler_type = {
+            "NIRKPM": NumbaFiniteStrainNIRKPMAssembler,
+            "NSRKPM": NumbaFiniteStrainNSRKPMAssembler,
+            "NSRKPMDEV": NumbaFiniteStrainNSRKPMDEVAssembler,
+        }.get(method, assembler_type)
+    if backend == "TAICHI":
+        assembler_type = {
+            "NIRKPM": TaichiFiniteStrainNIRKPMAssembler,
+            "NSRKPM": TaichiFiniteStrainNSRKPMAssembler,
+            "NSRKPMDEV": TaichiFiniteStrainNSRKPMDEVAssembler,
+        }.get(method, assembler_type)
     assembler = assembler_type(model, approximation, material)
     target = np.zeros((2, 3))
     free_components = [0]
@@ -125,7 +158,7 @@ def build_case(case: str, method: str = "GAUSS"):
     return assembler, material, constraints, external_load
 
 
-def model_metadata(case, method, assembler, material):
+def model_metadata(case, method, assembler, material, backend):
     """Return immutable identity data used to reject incompatible restarts."""
     digest = hashlib.sha256()
     arrays = [
@@ -134,6 +167,12 @@ def model_metadata(case, method, assembler, material):
     ]
     arrays.extend(assembler.supports)
     arrays.extend(assembler.gradients)
+    arrays.extend(assembler.hessians)
+    if hasattr(assembler, "subcell_offsets"):
+        arrays.append(assembler.subcell_offsets)
+        arrays.append(assembler.subcell_weights)
+    arrays.append(np.asarray(assembler.quadrature.first_moments))
+    arrays.append(np.asarray(assembler.quadrature.second_moments))
     for value in arrays:
         array = np.ascontiguousarray(value)
         digest.update(str(array.shape).encode("ascii"))
@@ -151,6 +190,7 @@ def model_metadata(case, method, assembler, material):
     return {
         "case": case,
         "method": method,
+        "backend": backend,
         "load_path": ("sequential-tension-then-shear-v1"
                       if case == "nonproportional" else "proportional-dead-load-v1"),
         "kinematics": "three-dimensional",
@@ -158,6 +198,8 @@ def model_metadata(case, method, assembler, material):
         "material_parameters": parameters,
         "units": "mm-N-MPa",
         "discretization_sha256": digest.hexdigest(),
+        "state_layout": getattr(assembler, "state_layout_version", "nodal-v1"),
+        "subcell_count": int(getattr(assembler, "subcell_count", 1)),
     }
 
 
@@ -166,16 +208,20 @@ def validate_restart(step, assembler, material):
     expected_shape = (assembler.num_nodes, assembler.dimension)
     if step.coefficients.shape != expected_shape:
         raise ValueError("restart coefficients have the wrong shape")
-    active = np.asarray(assembler.integration_indices, dtype=int)
+    active = np.asarray(getattr(
+        assembler, "_subcell_point_ids", assembler.integration_indices), dtype=int)
     if not np.array_equal(step.active_point_ids, active):
         raise ValueError("restart integration-point order does not match")
     if step.state.point_count != assembler.num_points:
         raise ValueError("restart material state has the wrong point count")
-    gradients = deformation_gradients(
-        step.coefficients,
-        [assembler.supports[index] for index in active],
-        [assembler.gradients[index] for index in active],
-        dimension=assembler.dimension)
+    if hasattr(assembler, "_kinematics"):
+        gradients = assembler._kinematics(step.coefficients)
+    else:
+        gradients = deformation_gradients(
+            step.coefficients,
+            [assembler.supports[index] for index in active],
+            [assembler.gradients[index] for index in active],
+            dimension=assembler.dimension)
     if not np.allclose(
             gradients, step.deformation_gradients, rtol=1.0e-11, atol=1.0e-12):
         raise ValueError("restart deformation gradients do not match coefficients")
@@ -192,6 +238,7 @@ def main() -> None:
     parser.add_argument("--case", choices=("uniaxial", "shear", "nonproportional"))
     parser.add_argument("--method", choices=(
         "GAUSS", "NIRKPM", "NSRKPM", "NSRKPMDEV"))
+    parser.add_argument("--backend", choices=("NUMPY", "NUMBA", "TAICHI"))
     parser.add_argument("--steps", type=int)
     parser.add_argument("--final-path", type=float,
                         help="final continuation parameter (default: 1)")
@@ -206,7 +253,8 @@ def main() -> None:
         if not isinstance(config, dict):
             raise ValueError("benchmark config must contain a JSON object")
         unknown = set(config)-{
-            "case", "method", "steps", "final_path", "output_dir", "restart"}
+            "case", "method", "backend", "steps", "final_path",
+            "output_dir", "restart"}
         if unknown:
             raise ValueError(f"unknown benchmark config keys: {sorted(unknown)}")
 
@@ -217,6 +265,7 @@ def main() -> None:
 
     case = setting("case", "uniaxial")
     method = str(setting("method", "GAUSS")).upper()
+    backend = str(setting("backend", "NUMPY")).upper()
     steps = int(setting("steps", 20))
     final_path = float(setting("final_path", 1.0))
     output_dir = Path(setting(
@@ -225,8 +274,9 @@ def main() -> None:
     restart_path = None if restart_path is None else Path(restart_path)
     if steps < 1 or not 0.0 < final_path <= 1.0:
         raise ValueError("steps must be positive and final_path must lie in (0,1]")
-    assembler, material, constraints, external_load = build_case(case, method)
-    identity = model_metadata(case, method, assembler, material)
+    assembler, material, constraints, external_load = build_case(
+        case, method, backend)
+    identity = model_metadata(case, method, assembler, material, backend)
     solver = FiniteStrainPlasticityNewtonSolver(
         assembler, constraints=constraints,
         external_load=external_load,
@@ -256,7 +306,8 @@ def main() -> None:
         "model": identity,
         "run": {"steps": steps, "final_path": final_path},
     })
-    print(f"method={method} case={case} path={committed_step.path_parameter:g} "
+    print(f"method={method} backend={backend} case={case} "
+          f"path={committed_step.path_parameter:g} "
           f"plastic_points={np.count_nonzero(committed_step.plastic_increment)} "
           f"eqp_max={np.max(committed_step.state.equivalent_plastic_strain):.6e} "
           f"checkpoint={checkpoint}")

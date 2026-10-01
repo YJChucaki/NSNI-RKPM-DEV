@@ -15,6 +15,7 @@ from solvers import (
     LinearConstraints,
     LinearSystemSolver,
     KrylovLinearSystemSolver,
+    PardisoLinearSystemSolver,
     PenaltyConstraints,
     TaichiLinearSystemSolver,
     build_rkpm_dirichlet_constraints,
@@ -30,6 +31,23 @@ def solve_physical(system, **constraint_data):
 
 
 class TestLinearSystemSolver(unittest.TestCase):
+    @unittest.skipUnless(
+        importlib.util.find_spec("pypardiso"), "Pardiso is not installed")
+    def test_pardiso_solver_uses_requested_mkl_threads(self):
+        import ctypes
+
+        system = AlgebraicSystem(
+            csr_matrix([[3.0, 1.0], [1.0, 2.0]]),
+            np.array([7.0, 5.0]))
+        solver = PardisoLinearSystemSolver(thread_count=2)
+        result = solver.solve(system)
+        get_threads = solver._solver.libmkl.MKL_Get_Max_Threads
+        get_threads.restype = ctypes.c_int
+
+        np.testing.assert_allclose(result.solution, [1.8, 1.6])
+        self.assertEqual(get_threads(), 2)
+        self.assertTrue(result.converged)
+
     @unittest.skipUnless(
         importlib.util.find_spec("taichi"), "Taichi is not installed")
     def test_taichi_solver_matches_dense_nonsymmetric_solution(self):

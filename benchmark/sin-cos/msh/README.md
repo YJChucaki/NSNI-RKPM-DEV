@@ -43,9 +43,9 @@ venv/bin/python benchmark/sin-cos/main/run_sin_cos.py
 
 The analysis reads nodes and cells from the file, infers exterior boundary
 nodes from cell topology, builds median-dual nodal integration volumes and
-moments, and derives the RKPM horizon from the mesh edge spacing. Reading ASCII
-Gmsh 2.2/4.x files does not require `meshio`; binary files continue to use the
-optional `read_meshio` adapter.
+moments, and derives the RKPM horizon from the mesh edge spacing. The built-in
+reader supports ASCII Gmsh 2.2/4.x files; convert binary meshes to ASCII before
+running the analysis.
 
 Each method/mesh pair produces one result directory containing:
 

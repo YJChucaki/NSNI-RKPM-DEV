@@ -14,10 +14,11 @@ ROOT = Path(__file__).resolve().parents[1]
 CASE = ROOT / "benchmark" / "twist_updated_lagrangian"
 TEST_MESH = CASE / "msh" / "twist_tet4_uniform_3x3x5.msh"
 sys.path.insert(0, str(CASE))
+sys.path.insert(0, str(CASE / "main"))
 sys.path.insert(0, str(ROOT / "src"))
 
-import run_twist_ul as twist  # noqa: E402
-import run_twist_limit_search as limits  # noqa: E402
+import run_twist as twist  # noqa: E402
+import find_twist_limits as limits  # noqa: E402
 from assemble import UpdatedLagrangianRKPMAssembler  # noqa: E402
 from export_twist_vtk_series import (  # noqa: E402
     export_vtk_series,
@@ -33,6 +34,7 @@ class TestTwistSrcFramework(unittest.TestCase):
         cls.config = twist.CaseConfig(
             mesh_path=TEST_MESH,
             method="NIRKPM",
+            boundary_enforcement="penalty",
             assembly_backend="taichi_cpu",
             write_load_step_vtk=False,
         )
@@ -374,6 +376,7 @@ class TestTwistSrcFramework(unittest.TestCase):
         config = twist.CaseConfig(
             mesh_path=TEST_MESH,
             method="NSRKPMDEV",
+            boundary_enforcement="penalty",
             twist_radians=np.radians(0.1),
             load_steps=1,
             initial_load_increment=1.0,
@@ -462,10 +465,8 @@ class TestTwistSrcFramework(unittest.TestCase):
             "create_structured_box",
         )
         active = (
-            CASE / "run_twist_ul.py",
             CASE / "main" / "run_twist.py",
             CASE / "main" / "find_twist_limits.py",
-            CASE / "run_twist_limit_search.py",
             CASE / "export_twist_vtk_series.py",
         )
         source = "\n".join(path.read_text(encoding="utf-8") for path in active)

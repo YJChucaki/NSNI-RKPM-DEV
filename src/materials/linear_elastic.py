@@ -70,6 +70,23 @@ class LinearElasticIsotropic:
         return C
 
     @property
+    def three_dimensional_volumetric_matrix(self) -> np.ndarray:
+        """Return the ``kappa * m m.T`` volumetric engineering-Voigt channel."""
+        direction = np.array([1.0, 1.0, 1.0, 0.0, 0.0, 0.0])
+        return self.bulk_modulus*np.outer(direction, direction)
+
+    @property
+    def three_dimensional_deviatoric_matrix(self) -> np.ndarray:
+        """Return the volume-preserving channel without subtracting large terms."""
+        μ = self.shear_modulus
+        C = np.zeros((6, 6))
+        normal = 2.0*μ/3.0
+        C[:3, :3] = -normal
+        np.fill_diagonal(C[:3, :3], 2.0*normal)
+        C[3:, 3:] = μ*np.eye(3)
+        return C
+
+    @property
     def plane_strain_matrix(self) -> np.ndarray:
         """Return the 3-by-3 plane-strain constitutive matrix."""
         μ = self.shear_modulus

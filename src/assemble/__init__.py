@@ -13,6 +13,7 @@ from .elasticity import (
     assemble_implicit_taylor_stiffness,
     assemble_pressure_projection_stiffness,
     assemble_rkpm_elasticity,
+    assemble_elasticity,
     assemble_vector_load,
     strain_displacement_matrices,
 )
@@ -24,9 +25,14 @@ from .fbar import (
     build_structured_fbar_domains,
     reconstruct_fbar_deformation_gradients,
 )
-from .geometry_adapters import (
-    total_lagrangian_from_legacy_2d,
-    total_lagrangian_from_legacy_3d,
+from .fem_elasticity import (
+    Hex8LinearElasticFields, LinearElasticHex8Assembler,
+    LinearElasticGaussAssembler, GaussElasticityChannel, LinearElasticFields,
+)
+from .fem_updated_lagrangian import (
+    FiniteStrainGaussAssembler, FiniteStrainGaussChannel, FiniteStrainFields,
+    SelectiveHex8Fields,
+    UpdatedLagrangianHex8H8R1Assembler,
 )
 from .poisson import (
     PoissonAssemblyResult,
@@ -74,6 +80,16 @@ from .finite_strain_stabilized_plasticity import (
     FiniteStrainNSRKPMDEVAssembler,
     FiniteStrainStabilizedPlasticityRKPMAssembler,
 )
+from .finite_strain_numba import (
+    NumbaFiniteStrainNIRKPMAssembler,
+    NumbaFiniteStrainNSRKPMAssembler,
+    NumbaFiniteStrainNSRKPMDEVAssembler,
+)
+from .finite_strain_taichi import (
+    TaichiFiniteStrainNIRKPMAssembler,
+    TaichiFiniteStrainNSRKPMAssembler,
+    TaichiFiniteStrainNSRKPMDEVAssembler,
+)
 
 __all__ = [
     "assemble_boundary_load",
@@ -92,10 +108,25 @@ __all__ = [
     "FiniteStrainStabilizedPlasticityRKPMAssembler",
     "FiniteStrainNSRKPMAssembler",
     "FiniteStrainNSRKPMDEVAssembler",
+    "NumbaFiniteStrainNIRKPMAssembler",
+    "NumbaFiniteStrainNSRKPMAssembler",
+    "NumbaFiniteStrainNSRKPMDEVAssembler",
+    "TaichiFiniteStrainNIRKPMAssembler",
+    "TaichiFiniteStrainNSRKPMAssembler",
+    "TaichiFiniteStrainNSRKPMDEVAssembler",
     "FBarDomain",
     "FBarDomainSet",
     "FBarProjectionState",
     "LinearElasticRKPMAssembler",
+    "LinearElasticHex8Assembler",
+    "Hex8LinearElasticFields",
+    "LinearElasticGaussAssembler",
+    "GaussElasticityChannel",
+    "LinearElasticFields",
+    "FiniteStrainGaussAssembler", "FiniteStrainGaussChannel", "FiniteStrainFields",
+    "SelectiveHex8Fields",
+    "UpdatedLagrangianHex8H8R1Assembler",
+    "assemble_elasticity",
     "LinearElasticPDAssembler",
     "LinearSystem",
     "PoissonAssemblyResult",
@@ -114,8 +145,6 @@ __all__ = [
     "reconstruct_fbar_deformation_gradients",
     "available_cpu_count",
     "resolve_assembly_threads",
-    "total_lagrangian_from_legacy_2d",
-    "total_lagrangian_from_legacy_3d",
     "assemble_direct_vector_load",
     "assemble_gauss_cells_load",
     "assemble_gauss_cells_stiffness",

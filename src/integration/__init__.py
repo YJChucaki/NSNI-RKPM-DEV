@@ -22,12 +22,14 @@ from .quadrature import (
     resolve_quadrature,
     validate_quadrature_evaluation,
 )
+from .selective import Hex8SelectiveIntegrationData
 
 IntegrationData = NodalIntegrationData | GaussIntegrationData
 
 __all__ = [
     "BackgroundCell",
     "GaussIntegrationData",
+    "Hex8SelectiveIntegrationData",
     "IntegrationData",
     "IntegrationScheme",
     "NodalIntegrationData",

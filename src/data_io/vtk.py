@@ -38,7 +38,7 @@ def _vtu_data_array(parent, name, values, components=None):
 def write_point_data_vtu_3d(
         output: Path, nodes: np.ndarray, displacement: np.ndarray,
         pressure: np.ndarray, stress: np.ndarray, title: str,
-        cells=None):
+        cells=None, *, cell_pressure=None, cell_stress=None):
     """Write 3-D point fields as a ParaView-compatible XML ``.vtu`` file.
 
     If ``cells`` is supplied, it must be an iterable of cell blocks exposing
@@ -90,6 +90,20 @@ def write_point_data_vtu_3d(
         sxx, sxy, szx, sxy, syy, syz, szx, syz, szz))
     _vtu_data_array(point_data, "stress", stress_tensor, 9)
     cell_data = ET.SubElement(piece, "CellData")
+    if cell_pressure is not None:
+        cell_pressure = np.asarray(cell_pressure, dtype=float).reshape(-1)
+        if cell_pressure.shape != (cell_count,) or not np.all(np.isfinite(cell_pressure)):
+            raise ValueError("cell_pressure must have one finite value per output cell")
+        _vtu_data_array(cell_data, "cell_pressure", cell_pressure)
+    if cell_stress is not None:
+        cell_stress = np.asarray(cell_stress, dtype=float)
+        if cell_stress.shape != (cell_count, 6) or not np.all(np.isfinite(cell_stress)):
+            raise ValueError("cell_stress must have finite shape (cell, 6)")
+        cell_tensor = np.zeros((cell_count, 9), dtype=float)
+        sxx, syy, szz, sxy, syz, szx = cell_stress.T
+        cell_tensor[:] = np.column_stack((
+            sxx, sxy, szx, sxy, syy, syz, szx, syz, szz))
+        _vtu_data_array(cell_data, "cell_stress", cell_tensor, 9)
     points = ET.SubElement(piece, "Points")
     _vtu_data_array(points, "Points", nodes, 3)
     cells = ET.SubElement(piece, "Cells")

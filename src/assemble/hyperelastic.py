@@ -68,6 +68,7 @@ from core.tensor import (
     stress_from_voigt,
     stress_to_voigt,
 )
+from formulations.hyperelastic.weak_form import reference_internal_force, reference_tangent
 from materials.neo_hookean import NeoHookean
 from .elasticity import assemble_model_body_force
 
@@ -278,7 +279,7 @@ class TotalLagrangianRKPMAssembler:
             # the Taylor terms).
             grad_S_stab = grad_e_GL @ D_stab.T
             # Standard direct-nodal-integration internal force  f = omega B^T S
-            f_I = V_I*(B.T @ S)
+            f_I = reference_internal_force(B, S, V_I)
 
             use_stab = (
                 self.stabilization_mode != "none"
@@ -302,10 +303,8 @@ class TotalLagrangianRKPMAssembler:
             if not need_tangent:
                 continue
             # Material stiffness  omega B^T D B
-            K_I = V_I*(B.T @ D @ B)
-            # Geometric (initial-S) stiffness  omega G^T S G (x) I
-            K_I += V_I*self._geometric_matrix(
-                grad_φ_I, self._in_plane_tensor(resp.second_piola))
+            K_I = reference_tangent(
+                B, D, grad_φ_I, self._in_plane_tensor(resp.second_piola), V_I)
 
             if use_stab:
                 # Third-order material derivative dD/dE (central difference)

@@ -33,10 +33,17 @@ from .finite_strain_contracts import (
     InvalidMaterialStateError,
 )
 from .finite_strain_j2 import FiniteStrainJ2Hencky
+from .finite_strain_j2_numba import (
+    AVAILABLE as NUMBA_AVAILABLE,
+    NumbaFiniteStrainJ2Hencky,
+    warmup_numba_material,
+)
 
 __all__ = [
     "ElguedjNeoHookean",
     "FiniteStrainJ2Hencky",
+    "NumbaFiniteStrainJ2Hencky",
+    "NUMBA_AVAILABLE",
     "FiniteStrainJ2Material",
     "FiniteStrainJ2State",
     "FiniteStrainMaterialIntegrationError",
@@ -63,4 +70,5 @@ __all__ = [
     "equivalent_plastic_strain",
     "plastic_flag",
     "von_mises_stress",
+    "warmup_numba_material",
 ]

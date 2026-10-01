@@ -14,8 +14,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-performance = ["numba", "pypardiso", "taichi"]
-mesh = ["meshio", "gmsh"]
+performance = ["numba>=0.61", "pypardiso>=0.4.7", "taichi>=1.7"]
+mesh = ["gmsh"]
 test = ["pytest"]
 
 [tool.setuptools.packages.find]

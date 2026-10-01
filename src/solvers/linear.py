@@ -3,12 +3,24 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import ctypes
 import os
 import warnings
 
 import numpy as np
 from scipy.sparse import csr_matrix, diags
 from scipy.sparse.linalg import MatrixRankWarning, minres, spsolve
+
+
+def _available_cpu_count() -> int:
+    if hasattr(os, "sched_getaffinity"):
+        try:
+            count = len(os.sched_getaffinity(0))
+        except OSError:  # pragma: no cover - platform-specific failure
+            count = 0
+        if count > 0:
+            return count
+    return max(1, int(os.cpu_count() or 1))
 
 
 def _validated_sparse_system(
@@ -191,27 +203,51 @@ class KrylovLinearSystemSolver:
 class PardisoLinearSystemSolver:
     """Solve large sparse systems with the optional MKL PARDISO backend."""
 
-    def __init__(self, residual_tolerance: float = 1.0e-10):
+    def __init__(
+            self, residual_tolerance: float = 1.0e-10,
+            thread_count: int = 0):
         if not np.isfinite(residual_tolerance) or residual_tolerance <= 0.0:
             raise ValueError("residual_tolerance must be positive and finite")
+        if int(thread_count) < 0:
+            raise ValueError(
+                "thread_count must be non-negative (0 selects available CPUs)")
         self.residual_tolerance = float(residual_tolerance)
+        self.thread_count = (
+            _available_cpu_count()
+            if int(thread_count) == 0 else int(thread_count))
+        self._solver = None
+
+    def _pardiso_solver(self):
+        """Create one solver and configure MKL's process-wide worker pool."""
+        try:
+            from pypardiso import PyPardisoSolver
+        except ImportError as error:
+            raise RuntimeError(
+                "PARDISO solve requested; install the performance extra") from error
+        if self._solver is None:
+            self._solver = PyPardisoSolver()
+        library = self._solver.libmkl
+        set_threads = library.MKL_Set_Num_Threads
+        set_threads.argtypes = [ctypes.c_int]
+        set_threads.restype = None
+        set_threads(self.thread_count)
+        set_dynamic = library.MKL_Set_Dynamic
+        set_dynamic.argtypes = [ctypes.c_int]
+        set_dynamic.restype = None
+        set_dynamic(0)
+        return self._solver
 
     def solve(self, system: AlgebraicSystem) -> AlgebraicSolveResult:
         """Equilibrate, factorize and verify one sparse algebraic system."""
         if not isinstance(system, AlgebraicSystem):
             raise TypeError("system must be an AlgebraicSystem")
-        try:
-            from pypardiso import spsolve as pardiso_spsolve
-        except ImportError as error:
-            raise RuntimeError(
-                "PARDISO solve requested; install the performance extra") from error
         A = system.matrix
         b = system.right_hand_side
         if A.shape[0] == 0:
             x = np.zeros(0)
         else:
             A_eq, b_eq, inv_sqrt = _equilibrated_system(A, b)
-            y = pardiso_spsolve(A_eq, b_eq)
+            y = self._pardiso_solver().solve(A_eq, b_eq)
             x = inv_sqrt*np.asarray(y, dtype=float).reshape(-1)
         return _solve_result(A, b, x, self.residual_tolerance)
 

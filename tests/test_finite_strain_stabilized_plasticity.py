@@ -14,10 +14,13 @@ from approximation.meshfree.geometry import RkpmApproximationData  # noqa: E402
 from assemble import (  # noqa: E402
     FiniteStrainNSRKPMAssembler,
     FiniteStrainNSRKPMDEVAssembler,
+    NumbaFiniteStrainNSRKPMAssembler,
+    NumbaFiniteStrainNSRKPMDEVAssembler,
 )
 from core import ComputationalModel  # noqa: E402
 from integration import NodalIntegrationData  # noqa: E402
 from materials import FiniteStrainJ2Hencky  # noqa: E402
+from materials import NumbaFiniteStrainJ2Hencky  # noqa: E402
 
 
 def make_assembler(cls):
@@ -39,7 +42,10 @@ def make_assembler(cls):
         integration_data=NodalIntegrationData(
             indices=np.array([0, 1]), volumes=np.array([0.5, 0.5]),
             first_moments=np.array([[0.1, 0.0, 0.0], [-0.1, 0.0, 0.0]]),
-            second_moments=np.zeros((2, 3, 3))))
+            second_moments=np.array([
+                [[0.02, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+                [[0.02, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+            ])))
     material = FiniteStrainJ2Hencky(
         young_modulus=210_000.0, poisson_ratio=0.3,
         initial_yield_stress=100.0, linear_hardening=1_000.0)
@@ -80,6 +86,59 @@ class TestFiniteStrainStabilizedPlasticity(unittest.TestCase):
         rd = dev.assemble(u, dev.initial_state(), need_tangent=False)
         self.assertGreater(np.linalg.norm(rf.internal_force-rd.internal_force),
                            1.0e-8)
+
+    def test_subcell_layout_and_scale_are_physical(self):
+        assembler = make_assembler(FiniteStrainNSRKPMAssembler)
+        self.assertEqual(assembler.state_layout_version, "ns-subcell-v1")
+        self.assertEqual(assembler.initial_state().point_count,
+                         assembler.num_nodes*assembler.subcell_count)
+        np.testing.assert_allclose(
+            assembler.subcell_weights.sum(axis=1), 1.0)
+        nodes = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]])
+        support = np.array([0, 1])
+        gradient = np.array([[-0.5, 0.0, 0.0], [0.5, 0.0, 0.0]])
+        hessian = np.zeros((2, 3, 3)); hessian[0, 0, 0] = 0.25; hessian[1, 0, 0] = -0.25
+        approximation = RkpmApproximationData.from_arrays(
+            evaluation_points=nodes, supports=[support.copy(), support.copy()],
+            gradients=[gradient.copy(), gradient.copy()],
+            hessians=[hessian.copy(), hessian.copy()])
+        model = ComputationalModel(nodes=nodes, integration_data=NodalIntegrationData(
+            indices=np.array([0, 1]), volumes=np.array([0.5, 0.5]),
+            first_moments=np.zeros((2, 3)), second_moments=np.array([
+                [[0.1, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+                [[0.1, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+            ])))
+        material = FiniteStrainJ2Hencky(young_modulus=210_000.0,
+            poisson_ratio=0.3, initial_yield_stress=100.0, linear_hardening=1_000.0)
+        scaled = FiniteStrainNSRKPMAssembler(model, approximation, material,
+                                              stabilization_scale=0.25)
+        # The fixed subcell geometry is the stabilization parameter; changing
+        # it changes a non-affine Hessian field while preserving its volume.
+        self.assertFalse(np.allclose(
+            assembler.subcell_offsets, scaled.subcell_offsets))
+
+    def test_numba_nsrkpm_backends_match_python_assembly(self):
+        u = np.zeros((2, 3)); u[1] = [0.2, 0.08, 0.0]
+        for python_cls, numba_cls in (
+                (FiniteStrainNSRKPMAssembler, NumbaFiniteStrainNSRKPMAssembler),
+                (FiniteStrainNSRKPMDEVAssembler, NumbaFiniteStrainNSRKPMDEVAssembler)):
+            with self.subTest(mode=python_cls.__name__):
+                python_assembler = make_assembler(python_cls)
+                material = NumbaFiniteStrainJ2Hencky(
+                    young_modulus=210_000.0, poisson_ratio=0.3,
+                    initial_yield_stress=100.0, linear_hardening=1_000.0)
+                compiled_assembler = numba_cls(
+                    python_assembler.model, python_assembler.approximation, material)
+                expected = python_assembler.assemble(
+                    u, python_assembler.initial_state())
+                actual = compiled_assembler.assemble(
+                    u, compiled_assembler.initial_state())
+                np.testing.assert_allclose(
+                    actual.internal_force, expected.internal_force,
+                    rtol=2.0e-12, atol=2.0e-11)
+                np.testing.assert_allclose(
+                    actual.tangent.toarray(), expected.tangent.toarray(),
+                    rtol=2.0e-12, atol=2.0e-11)
 
 
 if __name__ == "__main__":

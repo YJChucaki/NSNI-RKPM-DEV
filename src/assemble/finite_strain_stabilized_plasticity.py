@@ -1,11 +1,4 @@
-"""Taylor-stabilized finite-strain J2 RKPM assembly.
-
-The stabilization is evaluated from the same discrete constitutive map as the
-standard ``P-F`` residual.  Nodal committed states are reconstructed through
-the RKPM support, so the stress gradient includes both deformation and history
-variation.  The tangent is a directional derivative of the complete discrete
-residual, which also covers the return-map branch changes consistently.
-"""
+"""Finite-strain J2 NSRKPM Taylor subcell assembly."""
 
 from __future__ import annotations
 
@@ -21,12 +14,9 @@ from .finite_strain_plasticity import (
 
 class FiniteStrainStabilizedPlasticityRKPMAssembler(
         FiniteStrainPlasticityRKPMAssembler):
-    """Finite-strain J2 assembler with NSRKPM Taylor stabilization.
+    """NSRKPM assembler with independent, moment-matched subcell history."""
 
-    ``stabilization_mode='full'`` is NSRKPM and ``'isochoric'`` is
-    NSRKPMDEV.  The first version is intentionally nodal-only: one committed
-    material state is required at every active RKPM node.
-    """
+    state_layout_version = "ns-subcell-v1"
 
     def __init__(self, model, approximation, material, *,
                  stabilization_mode: str = "full",
@@ -38,109 +28,145 @@ class FiniteStrainStabilizedPlasticityRKPMAssembler(
             raise ValueError("stabilization_scale must be non-negative")
         if not np.isfinite(tangent_step) or tangent_step <= 0.0:
             raise ValueError("tangent_step must be positive")
-        super().__init__(
-            model, approximation, material, integration_method="NIRKPM")
-        if self.num_points != self.num_nodes:
-            raise ValueError(
-                "finite-strain NSRKPM requires one nodal state per model node")
-        if not self.quadrature.supports_taylor_stabilization:
-            raise ValueError("finite-strain NSRKPM requires nodal integration")
-        if any(item.shape != (support.size, self.dimension, self.dimension)
-               for item, support in zip(self.hessians, self.supports)):
-            raise ValueError("approximation Hessians have invalid shapes")
-        if any(item.shape != (support.size,) for item, support in
-               zip(self.values, self.supports)):
-            raise ValueError("approximation values have invalid shapes")
+        super().__init__(model, approximation, material, integration_method="NIRKPM")
+        if self.num_points != self.num_nodes or not self.quadrature.supports_taylor_stabilization:
+            raise ValueError("finite-strain NSRKPM requires all nodal integration points")
         self.stabilization_mode = stabilization_mode
         self.stabilization_scale = float(stabilization_scale)
         self.tangent_step = float(tangent_step)
+        self.subcell_count = 1 + 2*self.dimension
+        self._subcell_offsets, self._subcell_weights = self._make_subcells()
+        self._subcell_gradients = self._make_subcell_gradients()
+        self._subcell_volumes = np.repeat(
+            self.integration_volume/self.subcell_count, self.subcell_count)
+        self._subcell_point_ids = np.arange(
+            self.num_nodes*self.subcell_count, dtype=int)
+        # The solver/checkpoint contract counts constitutive points, not
+        # nodal control volumes.  Geometry arrays above remain node-indexed.
+        self.num_points = int(self._subcell_point_ids.size)
 
-    def _selected_piola(self, response, F):
-        if self.stabilization_mode == "full":
-            return response.first_piola
-        # tau_dev F^{-T}; this is the isochoric/deviatoric NSRKPMDEV channel.
-        tau_dev = response.kirchhoff - np.trace(response.kirchhoff, axis1=1,
-                                                 axis2=2)[:, None, None]/3.0*np.eye(3)
-        return np.einsum("qij,qjk->qik", tau_dev, np.transpose(
-            np.linalg.inv(F), (0, 2, 1)))
+    def _make_subcells(self):
+        offsets = np.zeros((self.num_nodes, self.subcell_count, self.dimension))
+        weights = np.full((self.num_nodes, self.subcell_count),
+                          1.0/self.subcell_count)
+        for point in range(self.num_nodes):
+            first = self.quadrature.first_moments[point]
+            covariance = (self.quadrature.second_moments[point]
+                          - np.outer(first, first))
+            covariance = 0.5*(covariance+covariance.T)
+            eigenvalues, eigenvectors = np.linalg.eigh(covariance)
+            if np.min(eigenvalues) < -1.0e-10:
+                raise ValueError("nodal cell covariance must be positive semidefinite")
+            root = (eigenvectors @ np.diag(np.sqrt(np.maximum(eigenvalues, 0.0)))
+                    @ eigenvectors.T)
+            offsets[point, 0] = first
+            for axis in range(self.dimension):
+                direction = np.sqrt(self.dimension*self.stabilization_scale)*root[:, axis]
+                offsets[point, 1+2*axis] = first-direction
+                offsets[point, 2+2*axis] = first+direction
+        return offsets, weights
 
-    def _stable_internal_force(self, standard):
-        active = np.asarray(self.integration_indices, dtype=int)
-        F = standard.deformation_gradients
-        response = standard.material_response
-        selected = self._selected_piola(response, F)
-        by_point = {int(point): index for index, point in enumerate(active)}
-        if set(by_point) != set(range(self.num_points)):
-            raise ValueError("NSRKPM requires all nodal points to be active")
-        f_stab = np.zeros(self.num_dofs)
-        for local_q, point in enumerate(active):
-            support = self.supports[point]
+    def _make_subcell_gradients(self):
+        gradients = np.empty((self.num_nodes, self.subcell_count), dtype=object)
+        for point in range(self.num_nodes):
             G = self.gradients[point]
             H = self.hessians[point]
-            m1 = self.quadrature.first_moments[point]
-            m2 = self.quadrature.second_moments[point]
-            P = selected[local_q]
-            # Reconstruct the committed-state constitutive field over the
-            # support. This includes the spatial gradient of plastic history.
-            P_support = np.asarray([
-                selected[by_point[int(node)]] for node in support])
-            grad_P = np.einsum("sij,sb->bij", P_support, G)
-            grad_G = H
-            local = np.einsum("ij,sj->si", P, G)
-            for a in range(self.dimension):
-                local += self.stabilization_scale*m1[a]*(
-                    np.einsum("ij,sj->si", P, grad_G[:, :, a])
-                    + np.einsum("ij,sj->si", grad_P[a], G))
-                for b in range(self.dimension):
-                    local += self.stabilization_scale*m2[a, b]*np.einsum(
-                        "ij,sj->si", grad_P[b], grad_G[:, :, a])
-            dofs = self._local_dofs(support)
-            # The first term above is the standard force and must not be
-            # counted twice when adding only the Taylor correction.
-            local -= np.einsum("ij,sj->si", P, G)
-            f_stab[dofs] += (self.integration_volume[point]*local).reshape(-1)
-        return f_stab
+            for subcell, offset in enumerate(self._subcell_offsets[point]):
+                gradients[point, subcell] = G + np.einsum("sab,b->sa", H, offset)
+        return gradients
 
-    def _residual_only(self, u, state_n):
-        standard = super().assemble(u, state_n, need_tangent=False)
-        return standard, standard.internal_force + self._stable_internal_force(standard)
+    @property
+    def subcell_offsets(self):
+        return self._subcell_offsets.copy()
+
+    @property
+    def subcell_weights(self):
+        return self._subcell_weights.copy()
+
+    def initial_state(self) -> FiniteStrainJ2State:
+        return self.material.initial_state(self.num_nodes*self.subcell_count)
+
+    def _kinematics(self, coefficients):
+        u = np.asarray(coefficients, dtype=float)
+        if u.shape != (self.num_nodes, self.dimension):
+            raise ValueError("coefficients have the wrong shape")
+        F = []
+        for point in range(self.num_nodes):
+            support = self.supports[point]
+            local = u[support]
+            for subcell in range(self.subcell_count):
+                gradient = self._subcell_gradients[point, subcell]
+                F2 = np.eye(3)
+                F2[:self.dimension, :self.dimension] += local.T@gradient
+                F.append(F2)
+        return np.asarray(F)
+
+    @staticmethod
+    def _volumetric_response(F, bulk_modulus):
+        inverse_transpose = np.transpose(np.linalg.inv(F), (0, 2, 1))
+        pressure = bulk_modulus*np.log(np.linalg.det(F))
+        Pvol = pressure[:, None, None]*inverse_transpose
+        Avol = np.empty((F.shape[0], 3, 3, 3, 3))
+        for q in range(F.shape[0]):
+            invt = inverse_transpose[q]
+            inverse = np.linalg.inv(F[q])
+            for j in range(3):
+                for B in range(3):
+                    dF = np.zeros((3, 3)); dF[j, B] = 1.0
+                    Avol[q, :, :, j, B] = (
+                        bulk_modulus*np.trace(inverse@dF)*invt
+                        - pressure[q]*invt@dF.T@invt)
+        return Pvol, Avol
 
     def assemble(self, coefficients, state_n: FiniteStrainJ2State, *,
                  need_tangent: bool = True):
-        u = np.asarray(coefficients, dtype=float)
-        standard, internal = self._residual_only(u, state_n)
-        tangent = None
-        if need_tangent:
-            rows = []
-            columns = []
-            values = []
-            scale = max(float(np.linalg.norm(u)), 1.0)
-            step = self.tangent_step*scale
-            for dof in range(self.num_dofs):
-                direction = np.zeros_like(u).reshape(-1)
-                direction[dof] = step
-                plus = self._residual_only((u.reshape(-1)+direction).reshape(u.shape),
-                                           state_n)[1]
-                minus = self._residual_only((u.reshape(-1)-direction).reshape(u.shape),
-                                            state_n)[1]
-                column = (plus-minus)/(2.0*step)
-                rows.extend(np.arange(self.num_dofs))
-                columns.extend(np.full(self.num_dofs, dof, dtype=int))
-                values.extend(column)
-        if need_tangent:
-            tangent = coo_matrix(
-                (values, (rows, columns)),
-                shape=(self.num_dofs, self.num_dofs)).tocsr()
+        expected = self.num_nodes*self.subcell_count
+        if state_n.point_count != expected:
+            raise ValueError("state_n must use the ns-subcell-v1 state layout")
+        F = self._kinematics(coefficients)
+        response = self.material.integrate(F, state_n, need_tangent=need_tangent)
+        P = response.first_piola.copy()
+        A = response.dP_dF.copy() if need_tangent else None
+        if self.stabilization_mode == "isochoric":
+            Pvol, Avol = self._volumetric_response(F, self.material.bulk_modulus)
+            P -= Pvol
+            if need_tangent:
+                A -= Avol
+        f_int = np.zeros(self.num_dofs)
+        rows, columns, values = [], [], []
+        for point in range(self.num_nodes):
+            support = self.supports[point]
+            dofs = self._local_dofs(support)
+            for subcell in range(self.subcell_count):
+                q = point*self.subcell_count+subcell
+                gradient = self._subcell_gradients[point, subcell]
+                weight = self._subcell_volumes[q]
+                local_force = weight*np.einsum(
+                    "iA,sA->si", P[q, :self.dimension, :self.dimension],
+                    gradient)
+                f_int[dofs] += local_force.reshape(-1)
+                if need_tangent:
+                    local_A = A[q, :self.dimension, :self.dimension,
+                                :self.dimension, :self.dimension]
+                    local_tangent = weight*np.einsum(
+                        "iAjB,sA,rB->sirj", local_A, gradient, gradient)
+                    rows.extend(np.repeat(dofs, dofs.size).tolist())
+                    columns.extend(np.tile(dofs, dofs.size).tolist())
+                    values.extend(local_tangent.reshape(-1).tolist())
+        tangent = None if not need_tangent else coo_matrix(
+            (values, (rows, columns)),
+            shape=(self.num_dofs, self.num_dofs)).tocsr()
+        state_trial = state_n.with_points(self._subcell_point_ids,
+                                          response.state_trial)
         return FiniteStrainAssemblyResult(
-            internal_force=internal,
-            tangent=tangent,
-            state_trial=standard.state_trial,
-            active_point_ids=standard.active_point_ids,
-            deformation_gradients=standard.deformation_gradients,
-            material_response=standard.material_response,
-            minimum_jacobian=standard.minimum_jacobian,
-            elastic_energy=standard.elastic_energy,
-            plastic_point_count=standard.plastic_point_count)
+            internal_force=f_int, tangent=tangent, state_trial=state_trial,
+            active_point_ids=self._subcell_point_ids,
+            deformation_gradients=F, material_response=response,
+            minimum_jacobian=float(np.min(response.jacobian)),
+            elastic_energy=float(np.dot(
+                self._subcell_volumes, response.elastic_energy_density)),
+            plastic_point_count=int(np.count_nonzero(
+                response.yielded_this_update)))
 
 
 class FiniteStrainNSRKPMAssembler(FiniteStrainStabilizedPlasticityRKPMAssembler):

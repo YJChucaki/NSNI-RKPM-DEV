@@ -68,7 +68,7 @@ from solvers import (
 
 
 METHODS = tuple(METHOD_MODES)
-LIMIT_OUTPUT_ROOT = OUTPUT_ROOT / "limit_rotation_unbounded"
+LIMIT_OUTPUT_ROOT = OUTPUT_ROOT / "limit_rotation_unbounded_1.2"
 REFERENCE_ANGLE_DEGREES = 360.0
 # The limit protocol deliberately defaults to algebraic coefficient
 # constraints. Reconstructed physical boundary error remains a diagnostic;

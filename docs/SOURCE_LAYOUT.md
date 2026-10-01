@@ -31,7 +31,6 @@ src/
 │   ├── point_cloud.py            # PointCloud
 │   ├── neighborhoods.py          # 与近似方法无关的空间搜索
 │   ├── nodal_integration.py      # 从 tri/quad/tet/hex 生成节点控制体及几何矩
-│   ├── boundaries.py             # 多边形边界点分类
 │   └── model_builder.py          # 生成 ComputationalModel
 ├── approximation/
 │   ├── base.py                   # Approximation 协议
@@ -49,7 +48,9 @@ src/
 ├── materials/                    # Neo-Hookean、小变形及有限应变 J2 弹塑性
 │   ├── j2_saturation.py          # 小变形 J2 + 饱和硬化、一致切线
 │   ├── finite_strain_contracts.py # 有限应变状态、响应和异常合同
-│   └── finite_strain_j2.py       # 乘法分解 Hencky J2 与 dP/dF
+│   ├── finite_strain_j2.py       # 乘法分解 Hencky J2 与 dP/dF
+│   ├── finite_strain_j2_numba.py # Numba CPU 材料点实现
+│   └── finite_strain_j2_taichi.py # Taichi CPU/CUDA 材料点实现
 ├── formulations/
 │   ├── hyperelastic/             # Total-Lagrangian 运动学
 │   ├── finite_strain/             # 弹塑性总变形梯度重构
@@ -58,12 +59,13 @@ src/
 │   ├── elasticity.py             # 二维/三维线弹性 K、f 和稳定化
 │   ├── peridynamics.py           # PD/CPDGL/NSCPD/BAPD 稀疏装配
 │   ├── hyperelastic.py           # TL 超弹性内力和一致切线
-│   ├── geometry_adapters.py      # 外部几何对象到 typed 数据的转换
 │   ├── updated_lagrangian.py     # UL 超弹性残量、切线及后端分派
 │   ├── updated_lagrangian_backend.py # 后端选择与线程配置
 │   ├── small_strain_plasticity.py # 小变形 J2 状态感知残量/一致切线装配
 │   ├── finite_strain_plasticity.py # Gauss/NIRKPM 有限应变 J2 参考装配
 │   ├── finite_strain_stabilized_plasticity.py # NSRKPM/NSRKPMDEV 塑性 Taylor 装配
+│   ├── finite_strain_numba.py    # Numba 材料点与参考弱式收缩
+│   ├── finite_strain_taichi.py   # Taichi 材料点装配入口
 │   ├── finite_strain_spatial.py  # 与参考装配等价的空间弱式适配
 │   ├── fbar.py                   # UL 重叠 dilatational-domain F-bar
 │   ├── numba_punch.py            # Punch 材料 Numba 装配后端
@@ -73,7 +75,7 @@ src/
 │   ├── linear.py                 # LinearSystemSolver 与三类线性约束
 │   ├── finite_strain_plasticity.py # 状态安全切步、线搜索与提交
 │   └── small_strain_plasticity.py # 荷载步 + state_n/commit 的小变形弹塑性 Newton
-├── integration/                  # 积分及稳定化扩展层
+├── integration/                  # 积分层
 │   ├── base.py                   # IntegrationScheme 抽象：模型可容纳的积分数据契约
 │   ├── nodal.py                  # 节点积分数据与归一化胞矩
 │   ├── background_cells.py       # 背景胞 Gauss 数据、参考规则和 cell→point offsets
@@ -118,9 +120,8 @@ result = assembler.assemble()
 关系，`QuadratureData` 会保留该索引。当前没有为尚不存在的 FEM/IGA/DOF 流程
 预设通用索引框架；新增层级时继续使用有明确语义的 offsets 数组。
 
-TL/UL assembler 遵守相同边界。尚未改造为 typed model 的 TL 外部几何对象通过
-`assemble.geometry_adapters` 转换；UL 直接接收 typed model 与近似数据。
-转换函数之外的 assembler 不允许访问 `rkpm_*`、`integration_*` 等历史对象属性。底层矩阵 kernel 仍保留数组参数，
+TL/UL assembler 遵守相同边界，直接接收 typed model 与近似数据。
+assembler 不允许访问 `rkpm_*`、`integration_*` 等历史对象属性。底层矩阵 kernel 仍保留数组参数，
 但它们是 assembler 内部算法接口，不是 `ComputationalModel → Approximation →
 Assembly → Solver` 主流程的数据入口。
 

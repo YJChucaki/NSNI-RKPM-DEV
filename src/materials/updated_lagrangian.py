@@ -44,8 +44,8 @@ class SpatialMaterialResponse:
     energy_vol: float
     second_piola_iso: np.ndarray
     second_piola_vol: np.ndarray
-    tangent_iso: np.ndarray
-    tangent_vol: np.ndarray
+    tangent_iso: np.ndarray | None
+    tangent_vol: np.ndarray | None
     cauchy_iso: np.ndarray
     cauchy_vol: np.ndarray
     jacobian: float
@@ -60,6 +60,9 @@ class SpatialMaterialResponse:
 
     @property
     def tangent(self) -> np.ndarray:
+        if self.tangent_iso is None or self.tangent_vol is None:
+            raise RuntimeError(
+                "material tangent was not requested for this response")
         return self.tangent_iso+self.tangent_vol
 
     @property
@@ -89,6 +92,8 @@ class UpdatedLagrangianNeoHookean:
     push-forward ``sigma = F S F^T / J``.
     """
 
+    supports_energy_split = True
+
     def __init__(self, μ: float, κ: float):
         if not np.isfinite(μ) or μ <= 0.0:
             raise ValueError("shear_modulus must be positive and finite")
@@ -97,7 +102,9 @@ class UpdatedLagrangianNeoHookean:
         self.shear_modulus = float(μ)
         self.bulk_modulus = float(κ)
 
-    def evaluate(self, F: np.ndarray) -> SpatialMaterialResponse:
+    def evaluate(
+            self, F: np.ndarray, *,
+            need_tangent: bool = True) -> SpatialMaterialResponse:
         """Evaluate the response from ``F`` (validates ``J = det(F) > 0``)."""
         F = np.asarray(F, dtype=float)
         if F.shape != (3, 3):
@@ -106,7 +113,8 @@ class UpdatedLagrangianNeoHookean:
         if not np.isfinite(J) or J <= 0.0:
             raise ValueError(
                 f"F gradient must have positive det_C; J={J}")
-        return self._evaluate_from_c_and_j(F.T @ F, J, F)
+        return self._evaluate_from_c_and_j(
+            F.T @ F, J, F, need_tangent=need_tangent)
 
     def volumetric_response(self, J: float) -> VolumetricResponse:
         r"""Evaluate ``U(J)``, ``dU/dJ`` and ``d2U/dJ2`` for F-bar."""
@@ -121,7 +129,8 @@ class UpdatedLagrangianNeoHookean:
 
     def _evaluate_from_c_and_j(
             self, C: np.ndarray, J: float,
-            F: np.ndarray | None = None) -> SpatialMaterialResponse:
+            F: np.ndarray | None = None, *,
+            need_tangent: bool = True) -> SpatialMaterialResponse:
         C = np.asarray(C, dtype=float)
         C_inv = np.linalg.inv(C)
         I1 = float(np.trace(C))
@@ -141,15 +150,18 @@ class UpdatedLagrangianNeoHookean:
         # S_vol = κ/2 (J^2 - 1) C^-1
         stress_vol = 0.5*κ*(J2-1.0)*C_inv
 
-        tangent_iso = np.empty((6, 6))
-        tangent_vol = np.empty((6, 6))
-        for component in range(6):
-            dE = _ENGINEERING_STRAIN_BASES[component]
-            tangent_iso[:, component] = stress_to_voigt(
-                self._iso_tangent_action(
-                    C_inv, I1, Jm23, dE))
-            tangent_vol[:, component] = stress_to_voigt(
-                self._vol_tangent_action(C_inv, J2, dE))
+        tangent_iso = None
+        tangent_vol = None
+        if need_tangent:
+            tangent_iso = np.empty((6, 6))
+            tangent_vol = np.empty((6, 6))
+            for component in range(6):
+                dE = _ENGINEERING_STRAIN_BASES[component]
+                tangent_iso[:, component] = stress_to_voigt(
+                    self._iso_tangent_action(
+                        C_inv, I1, Jm23, dE))
+                tangent_vol[:, component] = stress_to_voigt(
+                    self._vol_tangent_action(C_inv, J2, dE))
 
         if F is None:
             # Recover F from C = F^T F (upper-triangular Cholesky factor).
@@ -267,6 +279,8 @@ class UpdatedLagrangianPunchNeoHookean(UpdatedLagrangianNeoHookean):
     stabilization channel, not an additive isochoric energy split.
     """
 
+    supports_energy_split = False
+
     def __init__(self, μ: float, κ: float):
         super().__init__(μ, κ)
         # lambda = κ - 2*μ/3 (consistency with κ = lambda + 2*μ/3).
@@ -279,7 +293,8 @@ class UpdatedLagrangianPunchNeoHookean(UpdatedLagrangianNeoHookean):
 
     def _evaluate_from_c_and_j(
             self, C: np.ndarray, J: float,
-            F: np.ndarray | None = None
+            F: np.ndarray | None = None, *,
+            need_tangent: bool = True,
             ) -> SpatialMaterialResponse:
         C = np.asarray(C, dtype=float)
         C_inv = np.linalg.inv(C)
@@ -294,24 +309,27 @@ class UpdatedLagrangianPunchNeoHookean(UpdatedLagrangianNeoHookean):
         # Pull-back of sigma_dev = μ/J * dev(b).
         stress_deviatoric_channel = μ*(
             I3-(I1/3.0)*C_inv)
-        tangent_total = np.empty((6, 6))
-        tangent_deviatoric_channel = np.empty((6, 6))
-        for component in range(6):
-            dE = _ENGINEERING_STRAIN_BASES[component]
-            contraction = float(np.sum(C_inv*dE))
-            inverse_increment_inverse = C_inv @ dE @ C_inv
-            # dS/dE : delta_E = lambda (C^-1:delta_E) C^-1
-            #                 - 2 (lambda ln J - μ) C^-1 delta_E C^-1
-            total_action = (
-                λ*contraction*C_inv
-                - 2.0*(λ*lnJ-μ)*inverse_increment_inverse)
-            deviatoric_action = μ*(
-                -(2.0/3.0)*np.trace(dE)*C_inv
-                +(2.0*I1/3.0)*inverse_increment_inverse)
-            tangent_total[:, component] = stress_to_voigt(
-                0.5*(total_action+total_action.T))
-            tangent_deviatoric_channel[:, component] = stress_to_voigt(
-                0.5*(deviatoric_action+deviatoric_action.T))
+        tangent_total = None
+        tangent_deviatoric_channel = None
+        if need_tangent:
+            tangent_total = np.empty((6, 6))
+            tangent_deviatoric_channel = np.empty((6, 6))
+            for component in range(6):
+                dE = _ENGINEERING_STRAIN_BASES[component]
+                contraction = float(np.sum(C_inv*dE))
+                inverse_increment_inverse = C_inv @ dE @ C_inv
+                # dS/dE : delta_E = lambda (C^-1:delta_E) C^-1
+                #                 - 2 (lambda ln J - μ) C^-1 delta_E C^-1
+                total_action = (
+                    λ*contraction*C_inv
+                    - 2.0*(λ*lnJ-μ)*inverse_increment_inverse)
+                deviatoric_action = μ*(
+                    -(2.0/3.0)*np.trace(dE)*C_inv
+                    +(2.0*I1/3.0)*inverse_increment_inverse)
+                tangent_total[:, component] = stress_to_voigt(
+                    0.5*(total_action+total_action.T))
+                tangent_deviatoric_channel[:, component] = stress_to_voigt(
+                    0.5*(deviatoric_action+deviatoric_action.T))
 
         if F is None:
             F = np.linalg.cholesky(C).T
@@ -328,7 +346,9 @@ class UpdatedLagrangianPunchNeoHookean(UpdatedLagrangianNeoHookean):
             second_piola_iso=stress_deviatoric_channel,
             second_piola_vol=stress_total-stress_deviatoric_channel,
             tangent_iso=tangent_deviatoric_channel,
-            tangent_vol=tangent_total-tangent_deviatoric_channel,
+            tangent_vol=(
+                None if tangent_total is None
+                else tangent_total-tangent_deviatoric_channel),
             cauchy_iso=cauchy_deviatoric,
             cauchy_vol=cauchy_total-cauchy_deviatoric,
             jacobian=float(J),

@@ -16,6 +16,7 @@ from assemble import (  # noqa: E402
     FiniteStrainNIRKPMAssembler,
     FiniteStrainPlasticityRKPMAssembler,
     FiniteStrainSpatialRKPMAssembler,
+    NumbaFiniteStrainNIRKPMAssembler,
 )
 from core import ComputationalModel  # noqa: E402
 from integration import (  # noqa: E402
@@ -24,6 +25,7 @@ from integration import (  # noqa: E402
     NodalIntegrationData,
 )
 from materials import FiniteStrainJ2Hencky  # noqa: E402
+from materials import NumbaFiniteStrainJ2Hencky  # noqa: E402
 from preprocessing import CellBlock, MeshData, nodal_integration_from_mesh  # noqa: E402
 
 
@@ -132,6 +134,29 @@ class TestFiniteStrainAssembly(unittest.TestCase):
         np.testing.assert_allclose(
             nodal_result.state_trial.equivalent_plastic_strain,
             np.repeat(gauss_result.state_trial.equivalent_plastic_strain, 2))
+
+    def test_numba_nirkpm_assembly_matches_python_material(self):
+        python_assembler = nirkpm_fixture()
+        nodes = python_assembler.model.nodes
+        approximation = python_assembler.approximation
+        model = python_assembler.model
+        material = NumbaFiniteStrainJ2Hencky(
+            young_modulus=210_000.0, poisson_ratio=0.3,
+            initial_yield_stress=100.0, linear_hardening=1_000.0)
+        compiled_assembler = NumbaFiniteStrainNIRKPMAssembler(
+            model, approximation, material)
+        u = np.zeros_like(nodes)
+        u[1, 0] = 0.2
+        expected = python_assembler.assemble(u, python_assembler.initial_state())
+        actual = compiled_assembler.assemble(u, compiled_assembler.initial_state())
+        np.testing.assert_allclose(actual.internal_force, expected.internal_force,
+                                   rtol=2.0e-12, atol=2.0e-11)
+        np.testing.assert_allclose(actual.tangent.toarray(), expected.tangent.toarray(),
+                                   rtol=2.0e-12, atol=2.0e-11)
+        np.testing.assert_allclose(
+            actual.state_trial.equivalent_plastic_strain,
+            expected.state_trial.equivalent_plastic_strain,
+            rtol=2.0e-12, atol=2.0e-11)
 
     def test_nirkpm_requires_nodal_integration(self):
         gauss = fixture()

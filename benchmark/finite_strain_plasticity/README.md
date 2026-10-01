@@ -35,6 +35,21 @@ override values from the file:
  "output_dir": "benchmark/finite_strain_plasticity/result"}
 ```
 
+Set `--backend NUMBA` to use the compiled material-point and reference
+assembly kernels. `--backend TAICHI` selects the optional Taichi material-point
+kernel (CPU by default; CUDA is selected when constructing the material
+directly). The same options apply to NIRKPM, NSRKPM and NSRKPMDEV; checkpoint
+metadata records the backend so incompatible restarts cannot be mixed:
+
+```bash
+venv/bin/python benchmark/finite_strain_plasticity/main/run_finite_strain.py \
+  --backend NUMBA --method NIRKPM --case nonproportional --steps 30 \
+  --output-dir benchmark/finite_strain_plasticity/result/numba
+venv/bin/python benchmark/finite_strain_plasticity/main/run_finite_strain.py \
+  --backend NUMBA --method NSRKPMDEV --case nonproportional --steps 30 \
+  --output-dir benchmark/finite_strain_plasticity/result/numba
+```
+
 Run it with `--config path/to/config.json`.
 
 Each run writes an NPZ checkpoint and matching JSON metadata. Restarts verify
@@ -43,5 +58,8 @@ reconstruct deformation gradients and stress before continuing. The targeted
 finite-strain suite runs in under one second on the development machine.
 
 `NIRKPM` means direct nodal integration without Taylor stabilization.
-`NSRKPM` and `NSRKPMDEV` add the finite-strain plastic Taylor channel. F-bar
-and compiled plasticity kernels remain outside this benchmark.
+`NSRKPM` and `NSRKPMDEV` add the `ns-subcell-v1` finite-strain plastic Taylor
+channel. The Numba material-point/reference-assembly path is available through
+`--backend NUMBA`; the Taichi material-point path is available through
+`--backend TAICHI` (CPU validation is complete, CUDA still requires a suitable
+driver). Plastic F-bar remains outside this benchmark.

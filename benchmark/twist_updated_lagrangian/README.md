@@ -5,9 +5,8 @@ This benchmark follows the square bar in `方柱扭转.tex`: reference domain
 `K=283333` MPa, fixed bottom face, and a prescribed **360 degree** rotation
 of the top face about the `z` axis. Side faces are traction-free.
 
-The active implementation is `main/run_twist.py`; `run_twist_ul.py` is only a
-launcher. It follows the same src-only application structure as the full punch
-case:
+The active implementation is `main/run_twist.py`. It follows the same
+src-only application structure as the full punch case:
 
 `read_msh -> MeshData -> NodalIntegrationData -> ComputationalModel -> RKPM3D ->`
 `UpdatedLagrangianRKPMAssembler -> UpdatedLagrangianNewtonSolver`.
@@ -18,13 +17,15 @@ remains the decoupled updated-Lagrangian Neo-Hookean law. Boundary values are
 owned by the typed model and enforced with a penalty constraint on the
 reconstructed RKPM field, including the load-dependent top rotation.
 
-Current computation flow: [`COMPUTATION_FLOW.md`](COMPUTATION_FLOW.md) and
-[`computation_flow.png`](computation_flow.png).
+The computation proceeds through mesh import, model construction, approximation
+and integration setup, constrained Newton solves with adaptive rotation steps,
+and field recovery/export. Shared configuration, geometry and output modules
+serve both the RKPM and H8R1 entry points under `main/`.
 
 Quick smoke run:
 
 ```bash
-venv/bin/python benchmark/twist_updated_lagrangian/run_twist_ul.py \
+venv/bin/python benchmark/twist_updated_lagrangian/main/run_twist.py \
   --method NIRKPM \
   --mesh benchmark/twist_updated_lagrangian/msh/twist_tet4_uniform_3x3x5.msh \
   --twist-degrees 1 \
@@ -35,11 +36,42 @@ venv/bin/python benchmark/twist_updated_lagrangian/run_twist_ul.py \
 Reference discretization from the source document:
 
 ```bash
-venv/bin/python benchmark/twist_updated_lagrangian/run_twist_ul.py \
+venv/bin/python benchmark/twist_updated_lagrangian/main/run_twist.py \
   --method NSRKPMDEV \
   --mesh benchmark/twist_updated_lagrangian/msh/twist_tet4_uniform_5x5x30.msh \
+  --initial-load-increment 0.005 --maximum-load-increment 0.02 \
+  --assembly-backend taichi_cpu --assembly-threads 8 \
+  --linear-solver-threads 8
+```
+
+The HEX8 selective-integration variant uses the same material, rotation,
+continuation, boundary, and Newton controls through its dedicated entry point:
+
+```bash
+venv/bin/python benchmark/twist_updated_lagrangian/main/run_twist_H8R1.py \
+  --mesh benchmark/twist_updated_lagrangian/msh/twist_hex8_uniform_5x5x30.msh \
   --initial-load-increment 0.005 --maximum-load-increment 0.02
 ```
+
+Its isochoric response uses the `2x2x2` HEX8 rule and its volumetric response
+uses the element-center rule. `FiniteStrainGaussAssembler` evaluates the
+reference-form hyperelastic residual and consistent tangent; HEX8/H8R1 is
+an element and integration configuration, not a separate assembly algorithm.
+The same core supports TET4 and full-integration HEX8. It connects to the
+existing updated-Lagrangian Newton solver and Pardiso through their shared
+residual/tangent interface.
+
+`main/twist_config.py` owns shared physical and solver defaults;
+`main/twist_geometry.py` owns mesh boundary and Cartesian metadata;
+`main/twist_output.py` owns common archives, histories, VTU and plots.
+H8R1 exposes only effective FEM controls (no RKPM horizon, stabilization, or
+chunk switch). Select `python` for the reference implementation or
+`taichi_cpu` for element-parallel residual and tangent kernels.
+`--assembly-threads 0` and `--linear-solver-threads 0` use all CPUs visible to
+the process; on shared machines, set both explicitly to avoid oversubscription.
+Selective integration requires a material with an energy-consistent split;
+`UpdatedLagrangianPunchNeoHookean` is rejected for split integration.
+Discrete strain energy always uses each channel's own quadrature weights.
 
 Each case writes punch-compatible nodal and integration fields, `summary.json`,
 `newton_history.csv`, `torque_twist_history.csv`, VTU fields, and deformed
@@ -84,7 +116,7 @@ more terms and therefore generally needs a larger influence domain; for the
 default `3x3x5` mesh, `2.5` is a working horizon factor.
 
 ```bash
-venv/bin/python benchmark/twist_updated_lagrangian/run_twist_torque_ul.py \
+venv/bin/python benchmark/twist_updated_lagrangian/main/run_twist_torque.py \
   --method NSRKPMDEV \
   --mesh benchmark/twist_updated_lagrangian/msh/twist_tet4_nonuniform_5x5x30.msh \
   --torque 200 \
@@ -121,6 +153,8 @@ The checked-in `.msh` inputs are generated with the Gmsh Python API:
 ```bash
 venv/bin/python benchmark/twist_updated_lagrangian/generate_mesh/generate_twist_grid.py \
   --nodes 5x5x30 --mesh-type tet4
+venv/bin/python benchmark/twist_updated_lagrangian/generate_mesh/generate_twist_grid.py \
+  --nodes 5x5x30 --mesh-type hex8
 ```
 
 The solver always imports the selected `.msh`; it does not construct the
@@ -129,7 +163,7 @@ mesh constraints.
 
 ## Numerical rotation-limit search
 
-`run_twist_limit_search.py` follows the continuous equilibrium branch for
+`main/find_twist_limits.py` follows the continuous equilibrium branch for
 `NIRKPM`, `NSRKPM`, and `NSRKPMDEV`. A failed angle is retried after halving
 the angular increment. The reported numerical limit is the last accepted
 angle only after an increment of `0.25` degree also fails. Consequently, the
@@ -163,7 +197,7 @@ retried at half its increment.
 The standard `5x5x30` search is:
 
 ```bash
-venv/bin/python benchmark/twist_updated_lagrangian/run_twist_limit_search.py \
+venv/bin/python benchmark/twist_updated_lagrangian/main/find_twist_limits.py \
   --mesh benchmark/twist_updated_lagrangian/msh/twist_tet4_uniform_5x5x30.msh \
   --methods NIRKPM NSRKPM NSRKPMDEV \
   --initial-angle-increment 0.25 \

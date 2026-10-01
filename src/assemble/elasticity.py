@@ -24,6 +24,7 @@ import numpy as np
 from scipy.sparse import coo_matrix, csr_matrix, diags, eye, kron
 
 from approximation.meshfree.geometry import RkpmApproximationData
+from approximation.result import ApproximationEvaluation
 from core.model import ComputationalModel
 from integration.quadrature import (
     QuadratureData,
@@ -277,34 +278,32 @@ def assemble_direct_vector_load(
 
 def _interpolate_nodal_field(
         nodal_values: np.ndarray,
-        approximation: RkpmApproximationData,
+        approximation: ApproximationEvaluation,
         quadrature: QuadratureData) -> np.ndarray:
-    """Sample a nodal density at every integration point with RKPM shapes."""
+    """Sample a nodal density at every integration point with supplied shapes."""
     nodal_values = np.asarray(nodal_values, dtype=float)
     values = np.zeros((quadrature.point_count, nodal_values.shape[1]))
     for ip in quadrature.active:
-        support = np.asarray(approximation.supports[ip], dtype=int)
-        φ_I = np.asarray(approximation.values[ip], dtype=float)
+        support = np.asarray(approximation.shape_data.supports[ip], dtype=int)
+        φ_I = np.asarray(approximation.shape_data.values[ip], dtype=float)
         values[ip] = φ_I @ nodal_values[support]
     return values
 
 
 def assemble_model_body_force(
         model: ComputationalModel,
-        approximation: RkpmApproximationData,
+        approximation: ApproximationEvaluation,
         quadrature: QuadratureData | None = None) -> np.ndarray:
     r"""Integrate all model body forces as ``f_A=sum_q w_q phi_A(x_q)b(x_q)``.
 
     For nodal integration the density is read directly from the integration
     nodes, preserving the historical ``f_A=sum_I V_I phi_A(X_I)b_I``.  For
     background-cell quadrature the nodal density is first sampled at the
-    integration points with the RKPM shape functions, so a constant body force
+    integration points with the supplied shape functions, so a constant body force
     is reproduced exactly by the partition of unity.
     """
     if not isinstance(model, ComputationalModel):
         raise TypeError("model must be a ComputationalModel")
-    if not isinstance(approximation, RkpmApproximationData):
-        raise TypeError("approximation must be RkpmApproximationData")
     if model.integration_data is None:
         raise ValueError("model.integration_data is required for assembly")
     if quadrature is None:
@@ -326,15 +325,15 @@ def assemble_model_body_force(
     return assemble_vector_load(
         model.number_of_nodes,
         model.dimension,
-        approximation.supports,
-        approximation.values,
+        approximation.shape_data.supports,
+        approximation.shape_data.values,
         quadrature.weights,
         values,
         quadrature.active,
     )
 
 
-def assemble_rkpm_elasticity(
+def assemble_elasticity(
         *,
         num_nodes: int,
         dimension: int,
@@ -350,7 +349,9 @@ def assemble_rkpm_elasticity(
         second_moment: np.ndarray | None = None,
         stabilization_material: np.ndarray | None = None,
         stabilization_scale: float = 0.0) -> ElasticAssemblyResult:
-    r"""Assemble DNI elasticity with optional explicit Taylor stabilization.
+    r"""Assemble elasticity from evaluated shapes and physical integration weights.
+
+    Gauss rules use the base operator; nodal schemes may add Taylor stabilization.
 
     The cell operator is ``K_I^0 = V_I B_I^T D B_I``.  With
     ``B(X_I+r) ~= B_I + r_a B_I,a``, its stabilized contribution is
@@ -495,3 +496,6 @@ def assemble_pressure_projection_stiffness(
     # Hessian of Pi_stab = 1/2 (Gd)^T diag(tau_I V_I) (Gd).
     K = G.T @ diags(τ * integration_volume) @ G
     return PressureProjectionResult(K.tocsr(), G.tocsr(), τ)
+
+# Historical name retained for meshfree callers.
+assemble_rkpm_elasticity = assemble_elasticity

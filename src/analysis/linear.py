@@ -75,6 +75,12 @@ class LinearAnalysisResult:
         """Compatibility alias for coefficient_field, not reconstructed displacement."""
         return self.coefficient_field
 
+    @property
+    def reaction_field(self) -> np.ndarray:
+        """Return ``K u - f`` by node; free-DOF entries are solver residuals."""
+        return self.solution.equilibrium_residual.reshape(
+            self.model.number_of_nodes, self.field_dimension)
+
 
 class LinearAnalysis:
     """Apply boundary constraints and solve a linear discrete system.

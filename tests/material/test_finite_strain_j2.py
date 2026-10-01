@@ -14,6 +14,7 @@ from materials import (  # noqa: E402
     FiniteStrainJ2Hencky,
     FiniteStrainJ2State,
     InvalidDeformationError,
+    NumbaFiniteStrainJ2Hencky,
 )
 from materials._symmetric_tensor_functions import symmetric_log_frechet  # noqa: E402
 
@@ -108,7 +109,32 @@ class TestFiniteStrainJ2(unittest.TestCase):
             response.state_trial.plastic_metric_inverse,
             state_before.plastic_metric_inverse)
 
-
+    def test_numba_backend_matches_python_material_and_tangent(self):
+        rng = np.random.default_rng(11)
+        F = np.stack([np.eye(3)+0.15*rng.normal(size=(3, 3))
+                      for _ in range(4)])
+        F[:, 0, 0] += 0.8
+        state = self.material.initial_state(F.shape[0])
+        python_response = self.material.integrate(F, state)
+        numba = NumbaFiniteStrainJ2Hencky(
+            young_modulus=self.material.young_modulus,
+            poisson_ratio=self.material.poisson_ratio,
+            initial_yield_stress=self.material.initial_yield_stress,
+            linear_hardening=self.material.linear_hardening,
+            saturation_increment=self.material.saturation_increment,
+            saturation_rate=self.material.saturation_rate)
+        compiled_response = numba.integrate(F, state)
+        for expected, actual in (
+                (python_response.first_piola, compiled_response.first_piola),
+                (python_response.kirchhoff, compiled_response.kirchhoff),
+                (python_response.cauchy, compiled_response.cauchy),
+                (python_response.dP_dF, compiled_response.dP_dF),
+                (python_response.state_trial.plastic_metric_inverse,
+                 compiled_response.state_trial.plastic_metric_inverse),
+                (python_response.state_trial.equivalent_plastic_strain,
+                 compiled_response.state_trial.equivalent_plastic_strain)):
+            np.testing.assert_allclose(actual, expected, rtol=2.0e-12,
+                                       atol=2.0e-11)
 class TestFiniteStrainState(unittest.TestCase):
     def test_take_and_replace_are_independent(self):
         state = FiniteStrainJ2State.virgin(3)

@@ -39,9 +39,11 @@ LinearAnalysis` 的 typed 流程；边界条件使用直接节点系数约束。
 - 三维 tet/hex 网格节点控制体及带真实 connectivity 的 VTU 输出；
 - 三维 UL 局部装配的 Numba/Taichi CPU/CUDA 后端选择。
 
-有限应变弹塑性当前只在 Python/NumPy 后端提供。`NIRKPM` 使用节点控制体体积和
-节点处 RKPM 梯度，不加入 Taylor 稳定项；`NSRKPM`、`NSRKPMDEV` 已提供实验性的
-有限应变塑性 Taylor 稳定化装配，但尚未完成正式 V3b-NS 验收。塑性 F-bar 和编译后端尚未接入该本构。可运行入口和续算说明见
+有限应变弹塑性支持 Python/NumPy 和可选编译后端。`NIRKPM` 使用节点控制体体积
+和节点处 RKPM 梯度，不加入 Taylor 稳定项；`NSRKPM`、`NSRKPMDEV` 使用
+`ns-subcell-v1` 胞内独立历史的有限应变 Taylor 子点装配。Numba 已覆盖材料点、
+参考弱式收缩和完整 Newton 路径；Taichi 当前已验证 CPU 材料点，CUDA 与全局稀疏
+scatter 性能仍待验收。塑性 F-bar 尚未接入该本构。可运行入口和续算说明见
 `benchmark/finite_strain_plasticity/README.md`。
 
 ## 2. 运行环境

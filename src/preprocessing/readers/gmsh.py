@@ -220,7 +220,7 @@ def read_msh(path: str | Path, *, dimension: int | None = None) -> MeshData:
     format_values = sections["MeshFormat"][0].split()
     version = float(format_values[0])
     if int(format_values[1]) != 0:
-        raise ValueError("binary Gmsh files require preprocessing.read_meshio")
+        raise ValueError("binary Gmsh files are not supported; use ASCII format")
     if version < 2.0 or version >= 5.0:
         raise ValueError(f"unsupported Gmsh version {version:g}")
 
